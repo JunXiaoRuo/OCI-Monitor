@@ -172,6 +172,32 @@ async def send_budget_alert(warnings: List[Dict]):
         await send_webhook(title, content, w)
 
 
+async def send_spend_limit_alert(warnings: List[Dict]):
+    """发送「花费超过面板设定金额」告警。
+
+    与 send_budget_alert 的区别：
+      · send_budget_alert 说的是「花了预算的百分之多少」
+      · 本函数说的是「花了多少钱，超过了我自己设定的那个数值」
+    两者可以同时触发，邮箱/企业微信里会看到两条不同的通知。
+    """
+    if not settings.NOTIFY_BILLING or not warnings:
+        return
+
+    for w in warnings:
+        title = "💸 花费超过设定金额！"
+        content = (
+            f"**设定金额**：${w['limit']:.2f}\n"
+            f"**当前花费**：${w['total_spend']:.2f}\n"
+            f"**超出金额**：${w['over_by']:.2f}\n"
+            f"**明细**：{w['detail']}\n"
+            f"**严重程度**：{w['severity'].upper()}\n\n"
+            f"---\n"
+            f"该金额由面板「设置 → 预算告警金额」控制，\n"
+            f"在 OCI 控制台创建预算不会改变此通知规则。"
+        )
+        await send_webhook(title, content, w)
+
+
 async def send_free_tier_alert(warnings: List[Dict]):
     """发送免费套餐额度超标告警。"""
     if not warnings:

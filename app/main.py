@@ -344,6 +344,15 @@ async def dashboard(request: Request):
         a["created_at_local"] = _to_local(a.get("created_at"))
 
     budgets = await db.get_budgets()
+    # 为每个预算补算使用率，避免在模板里做除法（模板中除零会渲染出错）。
+    # amount 为 0 或缺失时 percentage 置为 None，模板据此隐藏进度条。
+    for b in budgets:
+        try:
+            amt = float(b.get("amount") or 0)
+            spent = float(b.get("actual_spend") or 0)
+            b["percentage"] = round(spent / amt * 100, 1) if amt > 0 else None
+        except (TypeError, ValueError):
+            b["percentage"] = None
     accounts = await db.get_accounts()
 
     status_history = await db.get_status_history(20)
@@ -675,7 +684,17 @@ async def api_update_settings(request: Request):
     if "alert_disk_threshold" in data:
         val = int(data["alert_disk_threshold"])
         _set("ALERT_DISK_THRESHOLD", "ALERT_DISK_THRESHOLD", val,
-             f"磁盘阈值：{val}%（OCI 无磁盘使用率指标，当前不生效）")
+             f"磁盘阈值：{val}%（本机文件系统容量）")
+
+    # 预算告警金额：实际花费超过该金额即推送 Webhook，0 表示不启用。
+    # 注意这是面板本地阈值，不影响 OCI 控制台里创建的预算。
+    if "alert_budget_limit" in data:
+        try:
+            val = max(0.0, round(float(data["alert_budget_limit"]), 2))
+        except (TypeError, ValueError):
+            val = 0.0
+        _set("ALERT_BUDGET_LIMIT", "ALERT_BUDGET_LIMIT", val,
+             f"预算告警金额：${val:.2f}" if val > 0 else "预算告警金额：已关闭")
 
     # ---- 通知开关 ----
     if "notify_instance_status" in data:

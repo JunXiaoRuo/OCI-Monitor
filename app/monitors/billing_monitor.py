@@ -144,6 +144,63 @@ async def check_budget_alerts(client: OCIClient = None) -> List[Dict[str, Any]]:
     return warnings
 
 
+async def check_spend_limit(client: OCIClient = None) -> List[Dict[str, Any]]:
+    """检查实际花费是否超过面板设置的「预算告警金额」。
+
+    与 check_budget_alerts 的区别：
+      · check_budget_alerts 比对的是 OCI 预算本身的金额（percentage 90%/100%）
+      · 本函数比对的是用户在面板里自己填的一个绝对金额
+        （settings.ALERT_BUDGET_LIMIT），用于「花超过 X 元就通知我」。
+
+    该金额为 0 或未设置时不生效，避免用户没填就疯狂告警。
+    预算周期以 OCI 的 reset_period / processing_period_type 为准，
+    通常为自然月（MONTH），金额按月重置。
+    """
+    if client is None:
+        client = oci_client
+
+    warnings: List[Dict[str, Any]] = []
+
+    # 未设置阈值（0 或负数）直接跳过，不发任何通知
+    limit = float(getattr(settings, "ALERT_BUDGET_LIMIT", 0) or 0)
+    if limit <= 0:
+        return warnings
+
+    try:
+        budgets = await get_budgets(client=client)
+
+        # 汇总所有预算的实际花费后再与阈值比较：
+        # 用户填的是一个总额度，不应因拆成多个预算而漏判。
+        spend_items = [
+            (b, b.get("actual_spend")) for b in budgets
+            if b.get("actual_spend") is not None
+        ]
+        total = sum(s for _, s in spend_items)
+
+        if total > limit:
+            detail = "、".join(
+                f"{b['display_name']} ${s:.2f}" for b, s in spend_items if s > 0
+            ) or "无可展示明细"
+
+            warnings.append({
+                "type": "spend_limit",
+                "limit": limit,
+                "total_spend": round(total, 4),
+                "over_by": round(total - limit, 4),
+                "detail": detail,
+                "severity": "critical",
+                "message": (
+                    f"💸 花费已超过设定金额：当前 ${total:.2f}，"
+                    f"设定上限 ${limit:.2f}，超出 ${total - limit:.2f}（{detail}）"
+                ),
+            })
+
+    except Exception as e:
+        logger.error(f"花费超限检查失败：{e}")
+
+    return warnings
+
+
 async def check_any_charge(client: OCIClient = None) -> List[Dict[str, Any]]:
     """检测是否存在任何非零花费（Always Free 用户的核心诉求）。
 

@@ -117,7 +117,14 @@ class Settings:
     # 磁盘容量告警阈值（%）。OCI Monitoring 不提供容量指标，
     # 本项针对的是面板自行读取的文件系统容量（见 main.py 的 _disk_usage）。
     ALERT_DISK_THRESHOLD: int = _int("ALERT_DISK_THRESHOLD", 85)
-    ALERT_BUDGET_LIMIT: float = _float("ALERT_BUDGET_LIMIT", 0.0)    # 预算上限（0 表示不限）
+    # 预算告警金额（美元）。含义：OCI 账户的实际花费一旦超过这个金额，
+    # 就立即推送 Webhook 通知。0 表示不启用该项（默认值，避免误报）。
+    #
+    # 与 OCI 预算（Budget）的区别：
+    #   · OCI 预算的金额是在 OCI 控制台里创建的，代码只能读取（见 billing_monitor.get_budgets）
+    #   · 本项是面板自己定义的阈值，只用于本地判断是否发通知，不会影响 OCI 计费
+    #   · 两者互不影响，可同时启用（预算使用率 90%/100% + 自定义金额超限）
+    ALERT_BUDGET_LIMIT: float = _float("ALERT_BUDGET_LIMIT", 0.0)
 
     # ==================================================================
     # Web 面板

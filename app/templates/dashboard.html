@@ -340,8 +340,10 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
                 <div class="inst-x">
                     {% if m.cpu_utilization is not none %}<span class="mx" title="CPU 使用率">CPU <b>{{ m.cpu_utilization }}%</b></span>{% endif %}
                     {% if m.memory_utilization is not none %}<span class="mx" title="内存使用率">内存 <b>{{ m.memory_utilization }}%</b></span>{% endif %}
-                    {% if inst.net_in_h != '-' %}<span class="mx" title="累计入站字节">↓ <b>{{ inst.net_in_h }}</b></span>{% endif %}
-                    {% if inst.net_out_h != '-' %}<span class="mx" title="累计出站字节">↑ <b>{{ inst.net_out_h }}</b></span>{% endif %}
+                    {# 网络字节是自实例启动以来的累计计数器，必须明确标注「累计」，
+                       否则用户会误以为是本月/本区间流量。本月真实流量以 vnstat 为准。 #}
+                    {% if inst.net_in_h != '-' %}<span class="mx" title="入站累计字节（自实例启动至今，非本月流量）">↓累计 <b>{{ inst.net_in_h }}</b></span>{% endif %}
+                    {% if inst.net_out_h != '-' %}<span class="mx" title="出站累计字节（自实例启动至今，非本月流量）">↑累计 <b>{{ inst.net_out_h }}</b></span>{% endif %}
                     {% if inst.last_check_local %}<span class="mx" title="指标采集时间">更新于 <b>{{ inst.last_check_local }}</b></span>{% endif %}
                 </div>
                 {% endif %}
@@ -369,10 +371,34 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
                 {% if billing_summary.note %}<div style="text-align:center;font-size:13px;color:var(--text3);margin-bottom:12px;">{{ billing_summary.note }}</div>{% endif %}
                 {% for b in budgets %}
                 <div style="padding:14px;border-radius:12px;background:rgba(0,255,136,.02);border:1px solid rgba(0,255,136,.08);margin-bottom:10px;">
-                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
                         <span style="font-family:'Orbitron',monospace;font-weight:600;font-size:13px;letter-spacing:1px;">{{ b.display_name }}</span>
-                        <span class="tag {% if b.actual_spend and b.amount and (b.actual_spend/b.amount*100)>90 %}off{% else %}on{% endif %}">{% if b.actual_spend %}${{ "%.2f"|format(b.actual_spend) }}{% else %}$0.00{% endif %}</span>
+                        {# 花费 / 预算上限：两者都要显示，只显示花费会让人误以为没有预算 #}
+                        <span class="tag {% if b.percentage and b.percentage >= 90 %}off{% else %}on{% endif %}">
+                            ${{ "%.2f"|format(b.actual_spend or 0) }}{% if b.amount %} / ${{ "%.2f"|format(b.amount) }}{% endif %}
+                        </span>
                     </div>
+                    {# 预算上限与使用进度条：金额为 0 或缺失时隐藏，避免出现除零和无意义的 0% #}
+                    {% if b.amount and b.amount > 0 %}
+                    {% set pct = ((b.actual_spend or 0) / b.amount * 100) %}
+                    <div style="margin-top:10px;">
+                        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text3);margin-bottom:5px;">
+                            <span>已用 {{ "%.1f"|format(pct) }}%</span>
+                            <span>预算上限 BUDGET ${{ "%.2f"|format(b.amount) }}</span>
+                        </div>
+                        <div style="height:5px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden;">
+                            <div style="height:100%;width:{{ [pct, 100]|min }}%;border-radius:3px;background:{% if pct >= 90 %}var(--red,#ff5566){% elif pct >= 70 %}var(--amber,#ffb020){% else %}var(--green,#00ff88){% endif %};"></div>
+                        </div>
+                    </div>
+                    {% endif %}
+                    {# 预测花费：仅当有意义（大于当前花费）时展示 #}
+                    {% if b.forecast_spend and b.forecast_spend > (b.actual_spend or 0) %}
+                    <div style="margin-top:8px;font-size:11px;color:var(--text3);">
+                        预测本月 FORECAST：${{ "%.2f"|format(b.forecast_spend) }}
+                        {% if b.amount and b.forecast_spend > b.amount %}<span style="color:var(--red,#ff5566);">⚠️ 将超预算</span>{% endif %}
+                    </div>
+                    {% endif %}
+                    {% if b.budget_type %}<div style="margin-top:6px;font-size:10px;color:var(--text3);opacity:.7;">周期 PERIOD：{{ b.budget_type }}</div>{% endif %}
                 </div>{% endfor %}
             </div>
         </div>
@@ -455,6 +481,8 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
                     <div class="field"><label>CPU</label><input type="number" id="s-cpu" min="1" max="100"></div>
                     <div class="field"><label>内存 MEMORY</label><input type="number" id="s-mem" min="1" max="100"></div>
                     <div class="field"><label>磁盘 DISK</label><input type="number" id="s-disk" min="1" max="100"></div>
+                    <div class="field"><label>预算告警金额 BUDGET ALERT (USD)</label><input type="number" id="s-budget-limit" min="0" step="0.01" placeholder="0 = 不启用"></div>
+                    <div class="hint" style="margin-top:-6px;font-size:11px;line-height:1.6;">实际花费超过此金额即推送 Webhook 通知，填 0 表示不启用。<br>与 OCI 控制台创建的预算互相独立，可同时生效。</div>
                 </div>
             </div>
             <div style="margin-top:16px;">
@@ -570,6 +598,7 @@ async function loadSettings(){
         el('s-status').value=c.status_check_interval;el('s-monitor').value=c.monitor_interval;
         el('s-billing').value=c.billing_check_interval;el('s-cpu').value=c.thresholds.cpu;
         el('s-mem').value=c.thresholds.memory;el('s-disk').value=c.thresholds.disk;
+        el('s-budget-limit').value=c.thresholds.budget||0;
         el('s-notify-inst').checked=c.notify.instance_status;
         el('s-notify-res').checked=c.notify.resource_alert;
         el('s-notify-bill').checked=c.notify.billing;
@@ -583,6 +612,7 @@ async function saveSettings(){
         const p={status_check_interval:+el('s-status').value,monitor_interval:+el('s-monitor').value,
             billing_check_interval:+el('s-billing').value,alert_cpu_threshold:+el('s-cpu').value,
             alert_memory_threshold:+el('s-mem').value,alert_disk_threshold:+el('s-disk').value,
+            alert_budget_limit:+(el('s-budget-limit').value||0),
             notify_instance_status:el('s-notify-inst').checked,notify_resource_alert:el('s-notify-res').checked,
             notify_billing:el('s-notify-bill').checked,
             webhook_url:el('s-webhook-url').value,webhook_type:el('s-webhook-type').value};

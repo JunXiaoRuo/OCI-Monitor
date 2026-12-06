@@ -20,7 +20,12 @@ from typing import Dict
 
 from app import database as db
 from app.config import settings
-from app.monitors.billing_monitor import check_any_charge, check_budget_alerts, get_budgets
+from app.monitors.billing_monitor import (
+    check_any_charge,
+    check_budget_alerts,
+    check_spend_limit,
+    get_budgets,
+)
 from app.monitors.freetier_monitor import check_free_tier_compliance
 from app.monitors.instance_monitor import (
     check_instance_status_changes,
@@ -33,6 +38,7 @@ from app.notifier import (
     send_charge_alert,
     send_instance_status_alert,
     send_resource_alert,
+    send_spend_limit_alert,
 )
 from app.oci_client import create_client_from_account, oci_client
 
@@ -347,6 +353,26 @@ async def _check_billing_for_client(client, account_id=None, account_name=None):
                 "budget", f"{prefix}{w['budget_name']}",
                 w["message"], w["severity"], w)
         await send_budget_alert(warnings)
+
+    # ---- 自定义金额超限告警（面板设置的「预算告警金额」）----
+    # 说明：这一项与上面的预算使用率告警互相独立。
+    #   预算使用率 = 实际花费 / OCI 预算金额
+    #   金额超限   = 实际花费 > 面板里自己填的绝对金额
+    # 只有用户在设置里填了大于 0 的值才会生效。
+    #
+    # 「超限」是一个持续状态，账单检查每几分钟执行一次，
+    # 若不做冷却会在超限期间每分钟推一条，把 Webhook 刷屏。
+    # 此处按 title 做 6 小时冷却：既保证能及时收到，又不会淹没其他通知。
+    limit_warnings = await check_spend_limit(client=client)
+    if limit_warnings:
+        for w in limit_warnings:
+            title = f"{prefix}花费超限"
+            if await db.has_recent_alert("charge", title, 6 * 3600):
+                logger.info(f"{title} 告警处于冷却期，跳过推送")
+                continue
+            await db.save_alert(
+                "charge", title, w["message"], w["severity"], w)
+            await send_spend_limit_alert([w])
 
     logger.info(
         f"账单检查：{account_name or 'default'} — {len(budgets)} 个预算")

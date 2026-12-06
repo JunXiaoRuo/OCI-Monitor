@@ -299,8 +299,35 @@ async def get_recent_alerts(limit=50):
         return [dict(r) for r in await cursor.fetchall()]
 
 
+async def has_recent_alert(alert_type, title, within_seconds):
+    """判断同类告警是否在指定时间窗口内已经发过。
+
+    用途：费用类告警（花费超限、预算超支）一旦成立就不会自动消失，
+    账单检查每几分钟跑一次，若不去重就会把 Webhook 刷屏。
+    这里用 (alert_type, title) 作为同类标识，配合时间窗口做冷却。
+
+    参数:
+        alert_type      告警类型，如 charge / budget
+        title           告警标题（含账号前缀，用于区分多账号）
+        within_seconds  冷却窗口（秒）
+
+    返回:
+        True 表示窗口内已有同类告警，调用方应跳过本次推送。
+    """
+    from datetime import timedelta
+
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=within_seconds)).isoformat()
+
+    async with aiosqlite.connect(settings.DB_PATH) as db:
+        cursor = await db.execute(
+            "SELECT 1 FROM alerts "
+            "WHERE alert_type=? AND title=? AND created_at>=? LIMIT 1",
+            (alert_type, title, cutoff),
+        )
+        return await cursor.fetchone() is not None
+
+
 async def get_status_history(limit=100):
-    """获取最近的实例状态变更记录。"""
     async with aiosqlite.connect(settings.DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
