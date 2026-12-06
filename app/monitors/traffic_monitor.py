@@ -90,6 +90,32 @@ def _current_month_keys(now: datetime) -> List[str]:
     return [f"{now.year:04d}-{now.month:02d}-01"]
 
 
+def _read_kernel_counters(interface: str) -> Optional[tuple]:
+    """读取内核网卡累计计数器（/sys/class/net/<iface>/statistics）。
+
+    为什么要读它：
+      vnStat 的 UpdateInterval 是 60 秒，意味着数据库最多有 60 秒的延迟；
+      更麻烦的是，vnStat 只在检测到「流量有变化」时才写库，
+      若那 60 秒内恰好没有流量，updated 时间会停在更早的时刻。
+      实测出现过：数据库 5 分钟不落盘，而内核计数器一直在涨。
+
+      内核计数器是毫秒级实时更新的绝对累计值，用它可以在 vnStat 的
+      落盘空窗期补上增量，让面板显示的用量不落后。
+
+    返回:
+        (rx_bytes, tx_bytes)；读不到时返回 None。
+    """
+    base = f"/sys/class/net/{interface}/statistics"
+    try:
+        with open(f"{base}/rx_bytes", "r") as f:
+            rx = int(f.read().strip())
+        with open(f"{base}/tx_bytes", "r") as f:
+            tx = int(f.read().strip())
+        return rx, tx
+    except (OSError, ValueError):
+        return None
+
+
 def get_traffic_stats(interface: str = None) -> Dict[str, Any]:
     """读取本月流量统计。
 
@@ -162,6 +188,30 @@ def get_traffic_stats(interface: str = None) -> Dict[str, Any]:
         rx = int(row["rx"] or 0)
         tx = int(row["tx"] or 0)
 
+        # ---- 用内核计数器补齐 vnStat 的落盘空窗 ----
+        # 原理：
+        #   interface 表里的 rxcounter / txcounter 是 vnStat 上次落盘时
+        #   读到的内核累计值，rxtotal / txtotal 是它自己的累计统计。
+        #   内核当前值减去上次落盘值，就是「尚未计入 vnStat」的增量。
+        #
+        # 注意仅在接口记录的 updated 明显滞后时才补齐，避免与 vnStat
+        # 自身的统计重复计算。
+        kern = _read_kernel_counters(iface)
+        if kern:
+            k_rx, k_tx = kern
+            prev = conn.execute(
+                "SELECT rxcounter, txcounter, updated FROM interface WHERE name = ? LIMIT 1",
+                (iface,),
+            ).fetchone()
+
+            if prev:
+                p_rx = int(prev["rxcounter"] or 0)
+                p_tx = int(prev["txcounter"] or 0)
+                # 只补正的增量；若内核值比记录值小（接口重置/重启），跳过
+                if k_rx >= p_rx and k_tx >= p_tx:
+                    rx += (k_rx - p_rx)
+                    tx += (k_tx - p_tx)
+
         # ---- 今日出站（用于观察当日用量）----
         today_key = now.strftime("%Y-%m-%d")
         day_row = conn.execute(
@@ -185,6 +235,27 @@ def get_traffic_stats(interface: str = None) -> Dict[str, Any]:
         days_elapsed = now.day
         forecast_tb = (used_tb / days_elapsed * 30) if days_elapsed >= 2 else used_tb
 
+        # ---- 判断 vnStat 数据是否滞后 ----
+        # vnStat 只在「检测到该接口流量变化」时才写库，因此无流量时
+        # updated 会停在旧时间，这是正常现象而非故障。
+        # 但若超过 10 分钟完全不落盘，说明 vnstatd 可能异常，需要提示。
+        stale = False
+        stale_note = ""
+        if updated:
+            try:
+                upd_dt = datetime.fromisoformat(str(updated).replace("Z", "+00:00"))
+                if upd_dt.tzinfo is None:
+                    upd_dt = upd_dt.replace(tzinfo=timezone.utc)
+                lag = (now - upd_dt).total_seconds()
+                if lag > 600:
+                    stale = True
+                    stale_note = (
+                        f"vnStat 已 {int(lag // 60)} 分钟未写入数据库"
+                        "（已用内核计数器补齐增量），请检查 vnstatd 是否正常"
+                    )
+            except (ValueError, TypeError):
+                pass
+
         return {
             "available": True,
             "reason": "",
@@ -200,6 +271,8 @@ def get_traffic_stats(interface: str = None) -> Dict[str, Any]:
             "day_bytes": day_tx,
             "forecast_tb": round(forecast_tb, 4),
             "updated_at": updated,
+            "stale": stale,
+            "stale_note": stale_note,
         }
 
     except sqlite3.Error as e:

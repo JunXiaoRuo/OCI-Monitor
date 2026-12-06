@@ -201,7 +201,13 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
 .modal{width:92%;max-width:560px;max-height:85vh;overflow-y:auto;border-radius:22px;
     background:rgba(8,12,28,.95);border:1px solid var(--border);backdrop-filter:blur(30px);
     transform:perspective(1000px) rotateX(8deg) translateY(40px);opacity:0;transition:all .5s cubic-bezier(.23,1,.32,1);
-    box-shadow:0 50px 120px -20px rgba(0,0,0,.9),0 0 80px rgba(0,240,255,.05);position:relative;overflow:hidden;}
+    box-shadow:0 50px 120px -20px rgba(0,0,0,.9),0 0 80px rgba(0,240,255,.05);position:relative;
+    /* 注意：这里必须是 overflow-y:auto，不能写 overflow:hidden。
+       两者同时出现时 hidden 会覆盖上面的 auto，导致内容超出后
+       被裁掉且无法滚动（设置项较多时下面几项完全看不到）。 */
+    overflow-y:auto;overflow-x:hidden;
+    /* 滚动条美化，避免深色背景下看不清 */
+    scrollbar-width:thin;scrollbar-color:rgba(0,240,255,.3) transparent;}
 .modal::before{content:'';position:absolute;top:0;left:0;right:0;height:2px;
     background:linear-gradient(90deg,var(--cyan),var(--purple),var(--magenta));opacity:.5;}
 .modal-bg.open .modal{transform:perspective(1000px) rotateX(0) translateY(0);opacity:1;}
@@ -210,6 +216,11 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
 .modal-x{background:none;border:none;color:var(--text3);font-size:24px;cursor:pointer;padding:2px 8px;border-radius:8px;transition:all .2s;}
 .modal-x:hover{color:var(--cyan);background:rgba(0,240,255,.06);}
 .modal-c{padding:24px;}
+/* 滚动条在 WebKit 下的样式（Chrome / Edge / Safari） */
+.modal::-webkit-scrollbar{width:8px;}
+.modal::-webkit-scrollbar-track{background:transparent;}
+.modal::-webkit-scrollbar-thumb{background:rgba(0,240,255,.25);border-radius:4px;}
+.modal::-webkit-scrollbar-thumb:hover{background:rgba(0,240,255,.45);}
 .field{margin-bottom:12px;}
 .field label{display:block;font-size:11px;color:var(--text3);margin-bottom:5px;letter-spacing:1px;text-transform:uppercase;font-family:'Orbitron',monospace;}
 .field input{width:100%;padding:11px 14px;border-radius:12px;background:rgba(0,240,255,.03);border:1px solid var(--border);
@@ -323,7 +334,7 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
             <div class="disk-fill {% if disk.percent >= 90 %}crit{% elif disk.percent >= 80 %}warn{% endif %}"
                  style="width: {{ disk.percent if disk.percent <= 100 else 100 }}%"></div>
         </div>
-        <div class="disk-note">数据来源：本机文件系统统计，随「实例资源监控」同频刷新</div>
+        <div class="disk-note">数据来源：本机文件系统统计，随「实例资源监控」同频刷新{% if disk.updated_local %} · 更新于 {{ disk.updated_local }}{% endif %}</div>
     </div>
 
     {# 流量额度：OCI 只有「开机至今累计」计数器，本月真实流量必须取自本机 vnStat #}
@@ -369,6 +380,8 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
             按当前速率预估整月底 <span style="color:{% if traffic.forecast_over %}var(--red){% else %}var(--text3){% endif %};">{{ "%.3f"|format(traffic.forecast_tb) }} TB</span>
             {% if traffic.forecast_over %} ⚠️ 将超额{% endif %}
             <br>数据来源：本机 vnStat（自然月统计，仅出站计费；入站永久免费），随「流量监控」同频刷新
+            {% if traffic.updated_local %} · 更新于 {{ traffic.updated_local }}{% endif %}
+            {% if traffic.stale %}<br><span style="color:var(--gold);">⚠️ {{ traffic.stale_note }}</span>{% endif %}
         </div>{% endif %}
     </div>
 

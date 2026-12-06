@@ -214,7 +214,13 @@ def _traffic_view(stats: dict) -> dict:
         ),
         # 预估是否会超额，用于在卡片上单独提示
         "forecast_over": (stats.get("forecast_tb") or 0) > (stats.get("limit_tb") or 0),
+        # 数据更新时间：同时给出 vnStat 的落盘时间与页面渲染时刻。
+        # vnStat 只在检测到流量变化时才写库，无流量时这个时间会停住，
+        # 属于正常现象，因此额外用 stale 标记超过 10 分钟未落盘的情况。
         "updated_at": stats.get("updated_at"),
+        "updated_local": _to_local(stats.get("updated_at")),
+        "stale": stats.get("stale", False),
+        "stale_note": stats.get("stale_note", ""),
     }
 
 
@@ -427,6 +433,12 @@ async def dashboard(request: Request):
 
     # 磁盘容量（OCI 不提供，直接读文件系统）
     disk = _disk_usage()
+    # 磁盘容量的采集时间与「实例资源监控」同频（二者在同一任务里执行），
+    # 因此直接复用该任务记录的最近运行时间，而不是页面渲染时刻，
+    # 这样用户看到的「更新于」才真实反映数据何时采的。
+    from app.scheduler import get_last_run_times as _get_last_runs
+    _disk_last = _get_last_runs().get("disk_check") or _get_last_runs().get("instance_check")
+    disk["updated_local"] = _to_local(_disk_last)
 
     # 流量统计（读本机 vnStat 数据库，自然月口径、只计出站）
     # 该函数只读 SQLite，开销极小，因此直接在页面渲染时同步读取；
@@ -461,7 +473,7 @@ async def dashboard(request: Request):
         interval_map = {
             "instance_check": settings.MONITOR_INTERVAL,
             "billing_check": settings.BILLING_CHECK_INTERVAL,
-            "traffic_check": settings.BILLING_CHECK_INTERVAL,
+            "traffic_check": settings.MONITOR_INTERVAL,
         }
 
         # 磁盘容量检查与实例监控同步执行（同一间隔、同一时刻），
@@ -748,6 +760,13 @@ async def api_update_settings(request: Request):
         _set("MONITOR_INTERVAL", "MONITOR_INTERVAL", val, f"资源监控间隔：{val} 秒")
         if scheduler:
             scheduler.reschedule_job("instance_check", trigger="interval", seconds=val)
+            # 流量检查与实例监控同频，改间隔时两个任务必须一起改，
+            # 否则页面上显示的「每 X 秒」与实际执行频率会不一致。
+            try:
+                scheduler.reschedule_job("traffic_check", trigger="interval", seconds=val)
+            except Exception:
+                # 任务尚未注册（极早期请求）时忽略即可
+                pass
 
     if "status_check_interval" in data:
         val = max(30, int(data["status_check_interval"]))

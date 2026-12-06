@@ -503,11 +503,14 @@ def setup_scheduler(app):
     # 磁盘容量检查已并入 run_instance_check 同频执行，无需单独注册任务。
     # 若单独注册会与实例监控在同一时刻重复触发，造成日志与告警重复。
 
-    # 流量检查（读本机 vnStat，不调用 OCI API，因此与账单检查同频即可）
+    # 流量检查（读本机 vnStat，不调用 OCI API，开销极小）
+    # 与「实例资源监控」同频（默认 5 分钟），这样流量卡片上的
+    # 「更新于」与实例卡片的刷新节奏一致，测速时也能较快看到变化。
+    # 注意：告警推送仍受 6/12 小时冷却约束，提高检查频率不会导致刷屏。
     scheduler.add_job(
         run_traffic_check,
         "interval",
-        seconds=settings.BILLING_CHECK_INTERVAL,
+        seconds=settings.MONITOR_INTERVAL,
         id="traffic_check",
         name="流量监控",
         replace_existing=True,
