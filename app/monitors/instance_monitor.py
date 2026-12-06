@@ -140,7 +140,7 @@ async def get_instance_metrics(compartment_id: str, instance_id: str,
         {
             "cpu_utilization":    CPU 使用率(%),
             "memory_utilization": 内存使用率(%),
-            "disk_utilization":   磁盘写入 IOPS（OCI 无磁盘使用率指标，此项为 IOPS）,
+            "disk_iops":          磁盘写入 IOPS（OCI 无磁盘使用率指标，此项是 IOPS 不是百分比），
             "network_bytes_in":   网络累计入站字节,
             "network_bytes_out":  网络累计出站字节,
         }
@@ -152,12 +152,14 @@ async def get_instance_metrics(compartment_id: str, instance_id: str,
     now = datetime.now(timezone.utc)
     start = now - timedelta(hours=1)
 
-    # 键名沿用旧版（disk_utilization / network_bytes_*），保证与历史数据库
-    # 及前端渲染兼容；但实际含义见下方注释，并非字面意思。
+    # 键名说明：
+    #   disk_iops 沿用旧字段位置，但含义是磁盘写入 IOPS，不是使用率百分比。
+    #   旧版本曾把它当作百分比与 85% 阈值比较，导致出现「Disk at 187525.7%」这类误报，
+    #   现已改名并明确不参与百分比阈值告警。
     metrics: Dict[str, Any] = {
         "cpu_utilization": None,      # CPU 使用率（百分比）
         "memory_utilization": None,   # 内存使用率（百分比）
-        "disk_utilization": None,     # 磁盘写入 IOPS（OCI 无磁盘使用率指标，此项为 IOPS 而非百分比）
+        "disk_iops": None,            # 磁盘写入 IOPS（不是百分比，不参与阈值告警）
         "network_bytes_in": None,     # 网络累计入站字节（自实例启动累计，非区间增量）
         "network_bytes_out": None,    # 网络累计出站字节（自实例启动累计，非区间增量）
     }
@@ -246,7 +248,7 @@ async def get_instance_metrics(compartment_id: str, instance_id: str,
             f'DiskIopsWritten[5m]{{resourceId = "{instance_id}"}}.mean()'
         ))
         if val is not None:
-            metrics["disk_utilization"] = round(val, 1)
+            metrics["disk_iops"] = round(val, 1)
     except Exception as e:
         logger.debug(f"磁盘 IOPS 指标查询失败：{type(e).__name__}: {str(e)[:120]}")
 

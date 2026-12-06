@@ -381,7 +381,7 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
                     <div style="font-family:'Orbitron',monospace;font-weight:700;font-size:12px;margin-bottom:12px;letter-spacing:2px;">🚨 告警阈值 THRESHOLDS (%)</div>
                     <div class="field"><label>CPU</label><input type="number" id="s-cpu" min="1" max="100"></div>
                     <div class="field"><label>内存 MEMORY</label><input type="number" id="s-mem" min="1" max="100"></div>
-                    <div class="field"><label>磁盘 DISK</label><input type="number" id="s-disk" min="1" max="100"></div>
+                    <div class="field"><label>磁盘 IOPS 阈值（OCI 无磁盘使用率指标，此项暂不生效）</label><input type="number" id="s-disk" min="1" max="1000000"></div>
                 </div>
             </div>
             <div style="margin-top:16px;">
