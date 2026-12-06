@@ -1,85 +1,80 @@
-# ☁️ OCI Monitor - 甲骨文云监控指挥中心
+# ☁️ OCI Monitor — 甲骨文云监控指挥中心
 
-自托管的甲骨文云监控服务，部署在本地 NAS 上，通过 Webhook 实时告警通知。
-<img width="3840" height="2436" alt="image" src="https://github.com/user-attachments/assets/f8361e3d-9f94-4a0c-b8a3-abfbe2701fc0" />
+自托管的甲骨文云（Oracle Cloud Infrastructure）监控面板，部署在自己的服务器或 NAS 上，
+通过 Webhook 实时推送告警通知。
+
+> 本项目基于 [serenalee87/OCI-Monitor](https://github.com/serenalee87/OCI-Monitor) 二次修改。
+> 主要改动见文末「与原版的差异」。
+
+---
 
 ## ✨ 功能特性
 
 | 功能 | 说明 |
 |------|------|
-| 📊 **实例监控** | CPU、内存、磁盘、网络等资源使用率实时监控 |
+| 📊 **实例监控** | CPU、内存、磁盘、网络等资源指标 |
 | 💰 **账单监控** | 预算使用情况、花费变动检测、$0 持续监控 |
-| 🔄 **状态变更** | 实例启动/停止/删除实时通知 |
-| 🆓 **免费套餐检查** | ARM/AMD 实例配置是否超出 Always Free 限制 |
+| 🔄 **状态变更** | 实例启动 / 停止 / 删除实时通知 |
+| 🆓 **免费套餐检查** | ARM / AMD 实例配置是否超出 Always Free 限制 |
 | 👤 **多账号支持** | 一个面板管理多个 OCI 账号 |
-| 🔔 **Webhook 通知** | 支持企业微信、飞书、钉钉、Slack 及任意自定义接口 |
-| 🔐 **登录鉴权** | 用户名密码登录保护，防止未授权访问面板 |
+| 🔔 **Webhook 通知** | 支持企业微信、飞书、钉钉及任意自定义接口 |
+| 🔐 **登录鉴权** | 用户名密码登录保护，防止未授权访问 |
 | 🖥️ **3D 指挥中心** | 科幻风格 Web 面板，鼠标跟随 3D 倾斜效果 |
 | ⚙️ **在线设置** | 前端直接调整监控间隔、告警阈值、通知开关 |
-| 🐳 **Docker 一键部署** | 从 Docker Hub 拉取即用 |
+| 🐳 **多架构构建** | 纯 Python 项目，ARM64 / x86_64 均可原生构建运行 |
 
 ---
 
 ## 🚀 快速开始
 
-### 方式一：Docker Hub 拉取
+### 方式一：本地构建（推荐，ARM 服务器必须用这个）
+
+Docker Hub 上的官方镜像**只有 amd64 架构**，在 ARM 服务器（如 Oracle A1.Flex、
+树莓派、Apple Silicon）上会报错：
+
+```
+exec /usr/local/bin/uvicorn: exec format error
+```
+
+ARM 用户请务必使用本地构建方式：
 
 ```bash
-# 1. 创建项目目录
+# 1. 克隆仓库
+git clone https://github.com/JunXiaoRuo/OCI-Monitor.git
+cd OCI-Monitor
+
+# 2. 准备配置与数据目录
+mkdir -p config data
+
+# 3. 放入 OCI API 私钥
+cp /path/to/your/oci_api_key.pem config/
+
+# 4. 修改登录用户名密码
+vi docker-compose.yml
+
+# 5. 构建并启动
+docker compose up -d --build
+```
+
+### 方式二：直接拉取镜像（仅 x86_64）
+
+```bash
 mkdir -p ~/oci-monitor/config ~/oci-monitor/data
 cd ~/oci-monitor
 
-# 2. 下载 compose 文件
-curl -O https://raw.githubusercontent.com/serenalee87/OCI-Monitor/main/docker-compose.hub.yml
+curl -O https://raw.githubusercontent.com/JunXiaoRuo/OCI-Monitor/main/docker-compose.hub.yml
 mv docker-compose.hub.yml docker-compose.yml
 
-# 3. 编辑 docker-compose.yml，修改用户名密码
-nano docker-compose.yml
+# 修改用户名密码
+vi docker-compose.yml
 
-# 4. 放入 OCI API 私钥
-cp /path/to/your/oci_api_key.pem config/oci_api_key.pem
-chmod 600 config/oci_api_key.pem
+# 放入私钥
+cp /path/to/your/oci_api_key.pem config/
 
-# 5. 启动
-docker-compose up -d
+docker compose up -d
 ```
 
-### 方式二：本地构建
-
-```bash
-git clone https://github.com/serenalee87/OCI-Monitor.git
-cd oci-monitor
-
-# 放入私钥，修改 compose 中的用户名密码
-mkdir -p config && cp /path/to/key.pem config/oci_api_key.pem
-
-# 构建并启动
-docker-compose up -d --build
-```
-
----
-
-### 📋 docker-compose.yml（推荐）
-
-```yaml
-services:
-  oci-monitor:
-    image: serenalee/oci-monitor:latest
-    container_name: oci-monitor
-    restart: unless-stopped
-    ports:
-      - "8199:8199"
-    volumes:
-      - ./config:/app/config:ro
-      - ./data:/app/data
-    environment:
-      - TZ=Asia/Shanghai
-      - WEB_USERNAME=admin
-      - WEB_PASSWORD=changeme
-```
-
-启动后访问 `http://<NAS-IP>:8199`，首次登录面板即可配置 OCI 认证、Webhook、监控参数等。
-
+启动后访问 `http://<服务器IP>:8199`，首次登录后可配置 OCI 认证、Webhook、监控参数等。
 
 ---
 
@@ -91,36 +86,95 @@ services:
 
 ### 第二步：生成 API Key
 
-1. 点击右上角 **头像** → **User Settings**
-2. 左侧菜单 → **API Keys**
-3. 点击 **Add API Key** → **Generate API key pair**
-4. 下载私钥文件（.pem）
-5. 点击 **Add** 确认
+1. 点击右上角 **头像** → **User Settings**（用户设置）
+2. 左侧菜单 → **API Keys**（API 密钥）
+3. 点击 **Add API Key**（添加 API 密钥）
+4. 选择 **Generate API key pair**（生成 API 密钥对）
+5. **点击下载私钥文件（.pem）——务必下载，关闭页面后无法再获取**
+6. 点击 **Add**（添加）完成
+
+> ⚠️ **常见错误：只下载了私钥但没点 Add**
+>
+> 生成密钥对后必须点击 `Add` 按钮才会真正把公钥注册到 OCI。
+> 如果没点，之后所有 API 调用都会返回 `401 NotAuthenticated`。
 
 ### 第三步：记录配置信息
 
-从配置示例中提取，填入 `docker-compose.yml` 的 `environment`：
+添加完成后，控制台会显示一段配置文件片段，形如：
+
+```ini
+[DEFAULT]
+user=ocid1.user.oc1..aaaaaaaaxxxxx
+fingerprint=aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99
+tenancy=ocid1.tenancy.oc1..aaaaaaaayyyyy
+region=us-phoenix-1
+key_file=<path to your private keyfile> # TODO
+```
+
+对应关系：
 
 | 字段 | 环境变量 | 说明 |
-|------|-----------|------|
-| user | `OCI_USER_OCID` | ocid1.user.oc1.. |
-| fingerprint | `OCI_FINGERPRINT` | aa:bb:cc:dd:... |
-| tenancy | `OCI_TENANCY_OCID` | ocid1.tenancy.oc1.. |
-| region | `OCI_REGION` | ap-osaka-1 等 |
-| key_file | `OCI_KEY_FILE` | 默认 /app/config/oci_api_key.pem，无需修改 |
+|------|----------|------|
+| user | `OCI_USER_OCID` | 用户 OCID，`ocid1.user.oc1..` 开头 |
+| fingerprint | `OCI_FINGERPRINT` | 公钥指纹，冒号分隔的 16 组十六进制 |
+| tenancy | `OCI_TENANCY_OCID` | 租户 OCID，`ocid1.tenancy.oc1..` 开头 |
+| region | `OCI_REGION` | 区域代码，如 `us-phoenix-1` |
+| key_file | `OCI_KEY_FILE` | 默认 `/app/config/oci_api_key.pem` |
 
-### 第四步：确认 Region
+> 💡 **OCID 里同时含数字 `1` 和小写字母 `l`，极易看错**
+>
+> 建议直接从控制台复制粘贴，不要手抄。抄错一个字符就会 401。
 
-| Region | 代码 |
-|--------|------|
-| 大阪 | ap-osaka-1 |
-| 东京 | ap-tokyo-1 |
-| 首尔 | ap-seoul-1 |
-| 新加坡 | ap-singapore-1 |
-| 上海 | ap-shanghai-1 |
-| 圣何塞 | us-sanjose-1 |
-| 阿什本 | us-ashburn-1 |
-| 法兰克福 | eu-frankfurt-1 |
+### 第四步：确认区域代码
+
+| 区域 | 代码 |
+|------|------|
+| 凤凰城 | `us-phoenix-1` |
+| 阿什本 | `us-ashburn-1` |
+| 圣何塞 | `us-sanjose-1` |
+| 大阪 | `ap-osaka-1` |
+| 东京 | `ap-tokyo-1` |
+| 首尔 | `ap-seoul-1` |
+| 新加坡 | `ap-singapore-1` |
+| 法兰克福 | `eu-frankfurt-1` |
+
+---
+
+## 🔑 私钥常见问题
+
+### 私钥文件末尾多一行 `OCI_API_KEY`
+
+从 OCI 控制台下载的私钥文件，末尾可能被附加一行 `OCI_API_KEY`。
+OpenSSL 能容忍这行，但 OCI SDK 读取时会出错。请手动删除，确保文件以
+`-----END PRIVATE KEY-----` 结尾。
+
+### 私钥权限
+
+Linux 上建议设为 600：
+
+```bash
+chmod 600 config/oci_api_key.pem
+```
+
+### key_file 路径填容器内路径
+
+在面板里添加账号时，`key_file` 必须填**容器内路径**：
+
+```
+✅ /app/config/oci_api_key.pem
+❌ /www/server/panel/data/compose/oci-monitor/config/oci_api_key.pem
+```
+
+因为 `./config` 在容器内挂载为 `/app/config`，填宿主机路径容器里看不到。
+
+### 验证私钥与指纹是否匹配
+
+```bash
+openssl pkey -in config/oci_api_key.pem -pubout -outform DER 2>/dev/null \
+  | openssl md5 -c | sed 's/.*= //'
+```
+
+输出的指纹应与控制台显示的一致。
 
 ---
 
@@ -160,44 +214,10 @@ services:
 {
   "title": "告警标题",
   "content": "告警内容",
-  "timestamp": "2024-01-01T00:00:00Z",
-  "data": { ... }
+  "timestamp": "2026-01-01T00:00:00Z",
+  "data": { }
 }
 ```
-
----
-
-## 🔐 登录鉴权
-
-在 `docker-compose.yml` 的 `environment` 中配置用户名和密码即可启用登录保护：
-
-```yaml
-environment:
-  - TZ=Asia/Shanghai
-  - WEB_USERNAME=admin
-  - WEB_PASSWORD=your_secure_password_here
-```
-
-### 配置说明
-
-| 变量 | 必填 | 说明 |
-|------|------|------|
-| `WEB_USERNAME` | ✅ | 登录用户名 |
-| `WEB_PASSWORD` | ✅ | 登录密码 |
-| `SECRET_KEY` | ❌ | 会话签名密钥，留空则自动生成 |
-
-### 行为
-
-- **未配置**（`WEB_USERNAME` 或 `WEB_PASSWORD` 为空）→ 面板完全开放，无需登录，与现有行为一致
-- **已配置** → 所有页面和 API 接口均受保护，未登录访问会跳转到登录页
-- 会话有效期 7 天，Cookie 为 HttpOnly，支持退出登录
-- API 接口未认证时返回 `401 Unauthorized` JSON
-
-### 建议
-
-- 使用强密码，避免使用默认或简单密码
-- 如通过 HTTPS 反向代理（Nginx/Caddy）访问，将 `secure=False` 改为 `True`
-- `SECRET_KEY` 建议设置为随机字符串以增强会话安全性
 
 ---
 
@@ -207,10 +227,8 @@ environment:
 
 | 检查项 | 默认间隔 | 触发通知 |
 |--------|----------|----------|
-| 实例状态检查 | 10 分钟 | 状态变更时 |
-| 资源用量监控 | 10 分钟 | CPU/内存/磁盘超阈值 |
-| 账单/费用检查 | 1 小时 | **检测到任何非零花费** |
-| 免费套餐合规 | 随实例检查 | 仅面板展示（不推送） |
+| 实例状态与资源 | 5 分钟 | 状态变更、资源超阈值时 |
+| 账单 / 费用 | 1 小时 | 检测到任何非零花费 |
 
 ### 告警阈值
 
@@ -218,13 +236,91 @@ environment:
 |------|----------|------|
 | CPU | 85% | 运行中实例 CPU 使用率 |
 | 内存 | 90% | 运行中实例内存使用率 |
-| 磁盘 | 85% | 运行中实例磁盘使用率 |
 | 费用 | $0.00 | Always Free 用户任何花费 |
 
-### 去重机制
+### 关于磁盘指标的说明
 
-- 同一条告警只记录一次，不会重复推送
-- 费用告警例外：每次花费变动都会通知
+**OCI 不提供「磁盘使用率百分比」这类指标。**
+
+`oci_computeagent` 命名空间下实际只有以下 10 个指标：
+
+| 指标名 | 含义 |
+|--------|------|
+| `CpuUtilization` | CPU 使用率（%） |
+| `MemoryUtilization` | 内存使用率（%） |
+| `MemoryAllocationStalls` | 内存分配停顿 |
+| `LoadAverage` | 系统负载 |
+| `NetworksBytesIn` | 网络入站字节（**注意是 Networks，带 s**） |
+| `NetworksBytesOut` | 网络出站字节（**注意是 Networks，带 s**） |
+| `DiskBytesRead` | 磁盘读取字节 |
+| `DiskBytesWritten` | 磁盘写入字节 |
+| `DiskIopsRead` | 磁盘读取 IOPS |
+| `DiskIopsWritten` | 磁盘写入 IOPS |
+
+因此面板上的「磁盘」一栏实际显示的是**磁盘写入 IOPS**，不是百分比。
+如需真实磁盘使用率，建议在实例内用 `df` 或 node_exporter 自行采集。
+
+同理，网络字节是**自实例启动以来的累计值**，不是区间增量。
+如需精确流量统计，建议使用 `vnstat`。
+
+### 实例监控插件
+
+资源指标依赖实例上的 **Oracle Cloud Agent** 及 **Compute Instance Monitoring** 插件。
+
+检查插件是否在运行：
+
+```bash
+# Ubuntu / Oracle Linux（snap 安装）
+snap services | grep oracle-cloud-agent
+
+# 查看上报日志
+tail -f /var/log/oracle-cloud-agent/plugins/gomon/monitoring.log
+```
+
+日志中出现以下内容表示上报正常：
+
+```
+Sent metrics status: 200; took: 63ms
+```
+
+若插件未启用，请在 OCI 控制台操作：
+
+```
+实例详情 → Oracle Cloud Agent → 启用「计算实例监视」
+```
+
+> 注意：控制台显示「已停止」有时是状态滞后，以实例内进程和日志为准。
+
+---
+
+## 🔐 登录鉴权
+
+在 `docker-compose.yml` 的 `environment` 中配置用户名和密码即可启用登录保护：
+
+```yaml
+environment:
+  - WEB_USERNAME=admin
+  - WEB_PASSWORD=your_secure_password_here
+```
+
+| 变量 | 必填 | 说明 |
+|------|------|------|
+| `WEB_USERNAME` | ✅ | 登录用户名 |
+| `WEB_PASSWORD` | ✅ | 登录密码 |
+| `SECRET_KEY` | ❌ | 会话签名密钥，留空则自动使用密码 |
+
+**行为说明**
+
+- 未配置（任一为空）→ 面板完全开放，无需登录
+- 已配置 → 所有页面与 API 均受保护，未登录跳转登录页
+- 会话有效期 7 天，Cookie 为 HttpOnly
+- API 未认证时返回 `401` JSON
+
+**建议**
+
+- 使用强密码
+- 设置随机的 `SECRET_KEY`，否则改密码会使所有会话失效
+- 如通过 HTTPS 反向代理访问，把 `main.py` 中的 `secure=False` 改为 `True`
 
 ---
 
@@ -239,7 +335,7 @@ environment:
 
 ### 通过 docker-compose 配置（单账号）
 
-在 `docker-compose.yml` 的 `environment` 中填入 OCI 认证信息即可，面板会自动使用。
+在 `environment` 中填入 OCI 认证信息，面板会自动使用。
 
 **优先级**：面板添加的账号 > docker-compose 默认配置
 
@@ -252,8 +348,11 @@ environment:
 - 检查间隔（秒）
 - 告警阈值（%）
 - 通知开关
+- Webhook 地址与类型
 
 修改后**立即生效**，无需重建容器。
+
+> 注意：在线修改只作用于内存，容器重启后恢复为配置文件中的值。
 
 ---
 
@@ -262,52 +361,13 @@ environment:
 | 区域 | 说明 |
 |------|------|
 | 顶部状态栏 | OCI 连接状态、Webhook 状态、账号/设置入口 |
-| SYSTEM STATUS | 标题 + SCANNING 扫描动画 |
-| 统计卡片 | 总实例、活跃、停止、告警数（鼠标 3D 倾斜） |
-| 操作按钮 | 手动触发检查、测试 Webhook |
-| 免费套餐 | ARM/AMD 资源用量 vs 限制，超标 tooltip |
+| 统计卡片 | 总实例、活跃、停止、告警数 |
+| 操作按钮 | 手动扫描、检查账单、免费套餐、测试通知 |
+| 免费套餐 | ARM/AMD 资源用量 vs 限制 |
 | 实例列表 | 所有实例状态、规格、账号归属 |
 | 告警历史 | 最近告警记录 |
 | 账单 | 当前总花费、预算明细 |
-| 状态变更 | 实例状态变更历史 |
 | 定时任务 | 调度器运行状态、下次执行时间 |
-
----
-
-## 📁 项目结构
-
-```
-oci-monitor/
-├── docker-compose.yml          # Docker Compose 配置（所有配置在此）
-├── docker-compose.hub.yml      # Docker Hub 版 compose
-├── Dockerfile                  # 镜像构建文件
-├── requirements.txt            # Python 依赖
-├── README.md                   # 本文件
-│
-├── config/
-│   └── oci_api_key.pem         # OCI API 私钥（需放入）
-│
-├── data/
-│   └── monitor.db              # SQLite 数据库（自动创建）
-│
-└── app/
-    ├── __init__.py
-    ├── main.py                 # FastAPI 入口
-    ├── config.py               # 配置加载
-    ├── oci_client.py           # OCI SDK 封装
-    ├── database.py             # 数据库操作 + 多账号管理
-    ├── notifier.py             # Webhook 通知
-    ├── scheduler.py            # 定时任务调度
-    │
-    ├── monitors/
-    │   ├── __init__.py
-    │   ├── instance_monitor.py     # 实例监控
-    │   ├── billing_monitor.py      # 账单/费用监控
-    │   └── freetier_monitor.py     # 免费套餐合规检查
-    │
-    └── templates/
-        └── dashboard.html          # 3D 风格 Web 面板
-```
 
 ---
 
@@ -319,14 +379,15 @@ oci-monitor/
 | `/api/instances` | GET | 实例列表 |
 | `/api/alerts` | GET | 告警历史 |
 | `/api/budgets` | GET | 预算信息 |
+| `/api/status-history` | GET | 状态变更历史 |
 | `/api/accounts` | GET | 账号列表 |
 | `/api/accounts` | POST | 添加账号 |
 | `/api/accounts/{id}` | DELETE | 删除账号 |
 | `/api/check/instances` | POST | 手动触发实例检查 |
 | `/api/check/billing` | POST | 手动触发账单检查 |
 | `/api/check/free-tier` | POST | 手动触发套餐检查 |
-| `/api/test-webhook` | POST | 发送测试通知 |
 | `/api/free-tier` | GET | 免费套餐合规数据 |
+| `/api/test-webhook` | POST | 发送测试通知 |
 | `/api/config` | GET | 当前配置 |
 | `/api/settings` | POST | 更新设置 |
 
@@ -334,29 +395,142 @@ oci-monitor/
 
 ## 🐛 常见问题
 
-### Q: 容器启动后 500 错误
+### Q: 容器反复重启，日志报 `exec format error`
 
-检查数据库迁移：
+镜像架构与服务器不匹配。Docker Hub 镜像只有 amd64，ARM 服务器需本地构建：
 
 ```bash
-docker logs oci-monitor
+docker compose up -d --build
 ```
 
-首次启动会自动迁移旧数据库，添加 `account_id` 等新列。
+### Q: API 调用返回 `401 NotAuthenticated`
 
-### Q: OCI 连接失败
+按顺序排查：
 
-1. 确认 `docker-compose.yml` 中 OCI 认证信息填写正确
-2. 确认私钥文件已放入 `config/` 目录
-3. 确认 `OCI_KEY_FILE` 路径与私钥实际路径一致
+1. **控制台是否点了 Add** —— 只下载私钥不点 Add 不生效
+2. **OCID 是否抄错** —— 从控制台直接复制，注意 `1` 和 `l` 的区别
+3. **指纹是否匹配** —— 用上一节的 openssl 命令验证
+4. **私钥末尾是否有 `OCI_API_KEY`** —— 有则删除
+5. **key_file 是否是容器内路径** —— 应为 `/app/config/xxx.pem`
+
+### Q: 添加账号报 400 `Missing field: xxx`
+
+后端要求这六个字段齐全：
+
+```
+name, tenancy_ocid, user_ocid, fingerprint, region, key_file
+```
+
+注意是 `tenancy_ocid` / `user_ocid`，不是 `tenancy` / `user`。
+
+### Q: 指标全部显示为空（null）
+
+两个原因，依次排查：
+
+**① 监控插件未上报**
+
+```bash
+tail -20 /var/log/oracle-cloud-agent/plugins/gomon/monitoring.log
+```
+
+应看到 `Sent metrics status: 200`。若没有，在 OCI 控制台启用「计算实例监视」。
+
+**② SDK 版本不兼容**
+
+本项目已修复，但若你用的是旧版代码，可能遇到以下报错：
+
+| 报错 | 原因 |
+|------|------|
+| `no attribute 'SummarizeMetricDataDetails'` | 类名应为 `SummarizeMetricsDataDetails`（复数） |
+| `Unrecognized keyword arguments: granularity` | 参数应为 `resolution` |
+| `missing required argument: 'summarize_metrics_data_details'` | 参数名应为 `summarize_metrics_data_details`（复数） |
 
 ### Q: 不产生费用告警
 
-这是正常的！Always Free 用户花费应该是 $0。只有当 OCI 政策变化导致产生费用时才会告警。
+这是正常的。Always Free 用户花费应该是 $0，只有真的产生费用才会告警。
 
 ### Q: 免费套餐显示超标
 
-这是预期行为——ARM 实例是 4 OCPU/24 GB（老配置），新限制是 2 OCPU/12 GB。系统仅展示信息，不会自动降配。
+预期行为。若你的 ARM 实例是早期开通的 4 OCPU / 24 GB，而新限制是
+2 OCPU / 12 GB，系统仅提示（severity=info），不会判定为严重违规，
+也不会自动降配。
+
+---
+
+## 📁 项目结构
+
+```
+OCI-Monitor/
+├── docker-compose.yml          # 部署配置（本地构建版）
+├── docker-compose.hub.yml      # 部署配置（Docker Hub 镜像版）
+├── Dockerfile                  # 镜像构建文件
+├── requirements.txt            # Python 依赖
+├── README.md                   # 本文件
+│
+├── config/
+│   └── oci_api_key.pem         # OCI API 私钥（需自行放入）
+│
+├── data/
+│   └── monitor.db              # SQLite 数据库（自动创建）
+│
+└── app/
+    ├── main.py                 # FastAPI 入口与路由
+    ├── config.py               # 配置加载
+    ├── oci_client.py           # OCI SDK 封装（多账号）
+    ├── database.py             # 数据库操作
+    ├── notifier.py             # Webhook 通知
+    ├── auth.py                 # 登录认证（签名 Cookie）
+    ├── scheduler.py            # 定时任务调度
+    │
+    ├── monitors/
+    │   ├── instance_monitor.py     # 实例监控与资源指标
+    │   ├── billing_monitor.py      # 账单 / 费用监控
+    │   └── freetier_monitor.py     # 免费套餐合规检查
+    │
+    └── templates/
+        ├── dashboard.html          # 3D 风格主面板
+        └── login.html              # 登录页
+```
+
+---
+
+## 📝 与原版的差异
+
+本仓库在原版基础上做了以下修改：
+
+### 1. 修复 OCI SDK 版本兼容问题（关键）
+
+原版代码写于旧版 SDK 时期，升级到新版后指标采集完全失效。修复内容：
+
+| 问题 | 原版写法 | 修复后 |
+|------|----------|--------|
+| 模型类名 | `SummarizeMetricDataDetails` | `SummarizeMetricsDataDetails`（复数） |
+| 时间粒度参数 | `granularity=` | `resolution=` |
+| 请求参数名 | `summarize_metric_data_details=` | `summarize_metrics_data_details=`（复数） |
+
+代码中加入了运行时探测逻辑，新旧版本 SDK 都能正常工作。
+
+### 2. 修复错误的指标名称
+
+| 问题 | 原版写法 | 修复后 |
+|------|----------|--------|
+| 网络指标不存在 | `NetworkBytesIn` / `NetworkBytesOut` | `NetworksBytesIn` / `NetworksBytesOut`（带 s） |
+| 磁盘指标不存在 | `DiskUtilization`（OCI 无此指标） | `DiskIopsWritten`（写 IOPS） |
+
+### 3. 修复调度器重复注册
+
+原版把「实例资源监控」和「实例状态检查」都指向 `run_instance_check`，
+导致实例检查实际以更短的间隔重复执行，白白增加 API 调用。
+已移除重复任务。
+
+### 4. 全中文注释
+
+所有源码注释、日志输出、界面提示均改为中文。
+
+### 5. 支持 ARM64 原生构建
+
+Dockerfile 移除了硬编码的中国镜像源（在原版中反而拖慢海外服务器构建速度），
+并标注了 ARM 构建说明。
 
 ---
 
@@ -366,5 +540,9 @@ MIT
 
 ---
 
-## 🔗 Friendly Links
-[LINUX DO](https://linux.do/)
+## 🔗 相关链接
+
+- [原项目](https://github.com/serenalee87/OCI-Monitor)
+- [OCI Python SDK 文档](https://docs.oracle.com/en-us/iaas/tools/python/latest/)
+- [OCI 指标参考](https://docs.oracle.com/en-us/iaas/Content/Compute/References/computemetrics.htm)
+- [Always Free 套餐说明](https://www.oracle.com/cloud/free/)

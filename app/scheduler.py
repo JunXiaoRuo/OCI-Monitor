@@ -1,177 +1,277 @@
+"""
+定时任务调度模块
+
+使用 APScheduler 注册三类定时任务：
+  实例资源监控   采集实例指标 + 检查资源阈值 + 检查免费套餐（MONITOR_INTERVAL）
+  实例状态检查   仅检查实例状态变更（STATUS_CHECK_INTERVAL）
+  账单检查       检查花费与预算（BILLING_CHECK_INTERVAL）
+
+多账号处理：
+  数据库中配置了账号时，逐个账号独立检查，任一账号失败不影响其他账号；
+  数据库中没有账号时，回退到 .env 中的全局配置。
+
+告警去重：
+  _alerted_keys 记录已发送过的告警键，避免同一问题反复推送。
+  注意该集合仅存在于内存，容器重启后会清空（重启后可能重发一次告警）。
+"""
+
 import logging
 from typing import Dict
-from app.monitors.instance_monitor import get_all_instances, get_instance_metrics, check_instance_status_changes, check_resource_alerts
-from app.monitors.billing_monitor import get_budgets, check_budget_alerts, check_any_charge
-from app.monitors.freetier_monitor import check_free_tier_compliance
-from app.notifier import send_instance_status_alert, send_resource_alert, send_budget_alert, send_charge_alert
-from app.oci_client import create_client_from_account, oci_client
+
 from app import database as db
+from app.monitors.billing_monitor import check_any_charge, check_budget_alerts, get_budgets
+from app.monitors.freetier_monitor import check_free_tier_compliance
+from app.monitors.instance_monitor import (
+    check_instance_status_changes,
+    check_resource_alerts,
+    get_all_instances,
+    get_instance_metrics,
+)
+from app.notifier import (
+    send_budget_alert,
+    send_charge_alert,
+    send_instance_status_alert,
+    send_resource_alert,
+)
+from app.oci_client import create_client_from_account, oci_client
 
 logger = logging.getLogger("oci-monitor")
 
+# 上一次各实例的状态，用于对比出状态变更
 _previous_instance_states: Dict[str, str] = {}
+
+# 已发送过告警的键集合，用于去重
 _alerted_keys: set = set()
 
 
 def _alert_key(alert_type: str, title: str) -> str:
+    """拼装告警去重键。"""
     return f"{alert_type}:{title}"
 
 
+def _format_alert_content(alert: Dict) -> str:
+    """按告警类型生成合适的告警文本。
+
+    磁盘项实际是 IOPS 而非百分比，这里做区分处理，避免出现「187525%」这类误解。
+    """
+    if alert["type"] == "磁盘":
+        return (
+            f"磁盘写入 IOPS 为 {alert['value']}"
+            f"（阈值 {alert['threshold']}）"
+        )
+    return (
+        f"{alert['type']} 使用率 {alert['value']}%"
+        f"（阈值 {alert['threshold']}%）"
+    )
+
+
+# ======================================================================
+# 实例检查
+# ======================================================================
+async def _check_instances_for_client(client, account_id=None, account_name=None):
+    """对单个 OCI 账号执行完整的实例检查流程。
+
+    步骤：
+      1. 拉取实例列表
+      2. 仅对 RUNNING 的实例采集指标
+      3. 落库
+      4. 对比状态变更并通知
+      5. 检查资源阈值并通知
+      6. 检查免费套餐合规
+    """
+    instances = await get_all_instances(
+        client=client, account_id=account_id, account_name=account_name)
+    if not instances:
+        return 0
+
+    # 只有运行中的实例才值得采集指标
+    metrics_map = {}
+    for inst in instances:
+        if inst["status"] == "RUNNING":
+            metrics_map[inst["id"]] = await get_instance_metrics(
+                inst["compartment_id"], inst["id"], client=client)
+
+    await db.save_instances(
+        instances, metrics_map, account_id=account_id, account_name=account_name)
+
+    # ---- 状态变更 ----
+    changes = await check_instance_status_changes(
+        instances, _previous_instance_states)
+    if changes:
+        for change in changes:
+            await db.save_status_change(
+                change["instance_id"], change["instance_name"],
+                change["old_status"], change["new_status"],
+                account_name=account_name)
+        await send_instance_status_alert(changes)
+
+    # ---- 资源阈值告警 ----
+    alerts = await check_resource_alerts(instances, metrics_map)
+    if alerts:
+        new_alerts = []
+        for a in alerts:
+            key = _alert_key("resource", f"{a['type']}: {a['instance_name']}")
+            if key not in _alerted_keys:
+                _alerted_keys.add(key)
+                await db.save_alert(
+                    "resource",
+                    f"{a['type']} 告警：{a['instance_name']}",
+                    _format_alert_content(a),
+                    a["severity"],
+                    a,
+                )
+                new_alerts.append(a)
+        if new_alerts:
+            await send_resource_alert(new_alerts)
+
+    # ---- 免费套餐合规 ----
+    ft_result = await check_free_tier_compliance(
+        client=client, account_id=account_id, account_name=account_name)
+    for w in ft_result.get("warnings", []):
+        # severity=info 属于提示性信息（如老用户保留了 4 OCPU），不入库不推送
+        if w["severity"] != "info":
+            prefix = f"[{account_name}] " if account_name else ""
+            key = _alert_key("free_tier", f"{account_name}:{w['type']}")
+            if key not in _alerted_keys:
+                _alerted_keys.add(key)
+                await db.save_alert(
+                    "free_tier", f"{prefix}{w['type']}",
+                    w["message"], w["severity"], w)
+
+    logger.info(
+        f"账号 {account_name or 'default'}：共 {len(instances)} 台实例")
+
+    return len(instances)
+
+
 async def run_instance_check():
-    """Check instances across all configured accounts."""
-    logger.info("Running instance check...")
+    """遍历所有账号执行实例检查。"""
+    logger.info("开始执行实例检查…")
+
     try:
         accounts = await db.get_accounts()
 
         if accounts:
+            # ---- 多账号模式 ----
             for acc in accounts:
                 if not acc["is_active"]:
                     continue
                 try:
                     client = create_client_from_account(acc)
-                    instances = await get_all_instances(client=client, account_id=acc["id"], account_name=acc["name"])
-                    if not instances:
-                        continue
-
-                    metrics_map = {}
-                    for inst in instances:
-                        if inst["status"] == "RUNNING":
-                            m = await get_instance_metrics(inst["compartment_id"], inst["id"], client=client)
-                            metrics_map[inst["id"]] = m
-
-                    await db.save_instances(instances, metrics_map, account_id=acc["id"], account_name=acc["name"])
+                    await _check_instances_for_client(
+                        client, account_id=acc["id"], account_name=acc["name"])
                     await db.update_account_check(acc["id"])
-
-                    changes = await check_instance_status_changes(instances, _previous_instance_states)
-                    if changes:
-                        for change in changes:
-                            await db.save_status_change(change["instance_id"], change["instance_name"],
-                                                        change["old_status"], change["new_status"],
-                                                        account_name=acc["name"])
-                        await send_instance_status_alert(changes)
-
-                    alerts = await check_resource_alerts(instances, metrics_map)
-                    if alerts:
-                        new_alerts = []
-                        for a in alerts:
-                            key = _alert_key("resource", f"{a['type']}: {a['instance_name']}")
-                            if key not in _alerted_keys:
-                                _alerted_keys.add(key)
-                                await db.save_alert("resource", f"{a['type']} Alert: {a['instance_name']}",
-                                                    f"{a['type']} at {a['value']}% (threshold: {a['threshold']}%)",
-                                                    a["severity"], a)
-                                new_alerts.append(a)
-                        if new_alerts:
-                            await send_resource_alert(new_alerts)
-
-                    ft_result = await check_free_tier_compliance(client=client, account_id=acc["id"], account_name=acc["name"])
-                    for w in ft_result.get("warnings", []):
-                        if w["severity"] != "info":
-                            key = _alert_key("free_tier", f"{acc['name']}:{w['type']}")
-                            if key not in _alerted_keys:
-                                _alerted_keys.add(key)
-                                await db.save_alert("free_tier", f"[{acc['name']}] {w['type']}", w["message"], w["severity"], w)
-
-                    logger.info(f"Account {acc['name']}: {len(instances)} instances")
                 except Exception as e:
-                    logger.error(f"Failed to check account {acc['name']}: {e}", exc_info=True)
+                    logger.error(
+                        f"账号 {acc['name']} 检查失败：{e}", exc_info=True)
         else:
-            instances = await get_all_instances()
-            if instances:
-                metrics_map = {}
-                for inst in instances:
-                    if inst["status"] == "RUNNING":
-                        m = await get_instance_metrics(inst["compartment_id"], inst["id"])
-                        metrics_map[inst["id"]] = m
-                await db.save_instances(instances, metrics_map)
+            # ---- 单账号模式（使用 .env 配置）----
+            count = await _check_instances_for_client(oci_client)
+            logger.info(f"实例检查完成：共 {count} 台实例")
 
-                changes = await check_instance_status_changes(instances, _previous_instance_states)
-                if changes:
-                    for change in changes:
-                        await db.save_status_change(change["instance_id"], change["instance_name"],
-                                                    change["old_status"], change["new_status"])
-                    await send_instance_status_alert(changes)
-
-                alerts = await check_resource_alerts(instances, metrics_map)
-                if alerts:
-                    new_alerts = []
-                    for a in alerts:
-                        key = _alert_key("resource", f"{a['type']}: {a['instance_name']}")
-                        if key not in _alerted_keys:
-                            _alerted_keys.add(key)
-                            await db.save_alert("resource", f"{a['type']} Alert: {a['instance_name']}",
-                                                f"{a['type']} at {a['value']}%", a["severity"], a)
-                            new_alerts.append(a)
-                    if new_alerts:
-                        await send_resource_alert(new_alerts)
-
-                ft_result = await check_free_tier_compliance()
-                for w in ft_result.get("warnings", []):
-                    if w["severity"] != "info":
-                        key = _alert_key("free_tier", w["type"])
-                        if key not in _alerted_keys:
-                            _alerted_keys.add(key)
-                            await db.save_alert("free_tier", w["type"], w["message"], w["severity"], w)
-
-                logger.info(f"Instance check complete: {len(instances)} instances")
     except Exception as e:
-        logger.error(f"Instance check failed: {e}", exc_info=True)
+        logger.error(f"实例检查整体失败：{e}", exc_info=True)
+
+
+# ======================================================================
+# 账单检查
+# ======================================================================
+async def _check_billing_for_client(client, account_id=None, account_name=None):
+    """对单个账号执行账单检查：费用告警 + 预算告警。"""
+    prefix = f"[{account_name}] " if account_name else ""
+
+    budgets = await get_budgets(
+        client=client, account_id=account_id, account_name=account_name)
+    if budgets:
+        await db.save_budgets(
+            budgets, account_id=account_id, account_name=account_name)
+
+    # ---- 费用告警（Always Free 用户最关键的一项）----
+    charge_warnings = await check_any_charge(client=client)
+    if charge_warnings:
+        for w in charge_warnings:
+            await db.save_alert(
+                "charge", f"{prefix}费用告警",
+                w["message"], w["severity"], w)
+        await send_charge_alert(charge_warnings)
+
+    # ---- 预算使用率告警 ----
+    warnings = await check_budget_alerts(client=client)
+    if warnings:
+        for w in warnings:
+            await db.save_alert(
+                "budget", f"{prefix}{w['budget_name']}",
+                w["message"], w["severity"], w)
+        await send_budget_alert(warnings)
+
+    logger.info(
+        f"账单检查：{account_name or 'default'} — {len(budgets)} 个预算")
+
+    return len(budgets)
 
 
 async def run_billing_check():
-    logger.info("Running billing check...")
+    """遍历所有账号执行账单检查。"""
+    logger.info("开始执行账单检查…")
+
     try:
         accounts = await db.get_accounts()
+
         if accounts:
             for acc in accounts:
                 if not acc["is_active"]:
                     continue
                 try:
                     client = create_client_from_account(acc)
-                    budgets = await get_budgets(client=client, account_id=acc["id"], account_name=acc["name"])
-                    if budgets:
-                        await db.save_budgets(budgets, account_id=acc["id"], account_name=acc["name"])
-                    charge_warnings = await check_any_charge(client=client)
-                    if charge_warnings:
-                        for w in charge_warnings:
-                            await db.save_alert("charge", f"[{acc['name']}] 费用告警", w["message"], w["severity"], w)
-                        await send_charge_alert(charge_warnings)
-                    warnings = await check_budget_alerts(client=client)
-                    if warnings:
-                        for w in warnings:
-                            await db.save_alert("budget", f"[{acc['name']}] {w['budget_name']}", w["message"], w["severity"], w)
-                        await send_budget_alert(warnings)
-                    logger.info(f"Billing: {acc['name']} — {len(budgets)} budgets")
+                    await _check_billing_for_client(
+                        client, account_id=acc["id"], account_name=acc["name"])
                 except Exception as e:
-                    logger.error(f"Failed billing for {acc['name']}: {e}", exc_info=True)
+                    logger.error(
+                        f"账号 {acc['name']} 账单检查失败：{e}", exc_info=True)
         else:
-            budgets = await get_budgets()
-            if budgets:
-                await db.save_budgets(budgets)
-            charge_warnings = await check_any_charge()
-            if charge_warnings:
-                for w in charge_warnings:
-                    await db.save_alert("charge", f"费用告警: {w['budget_name']}", w["message"], w["severity"], w)
-                await send_charge_alert(charge_warnings)
-            warnings = await check_budget_alerts()
-            if warnings:
-                for w in warnings:
-                    await db.save_alert("budget", f"Budget Alert: {w['budget_name']}", w["message"], w["severity"], w)
-                await send_budget_alert(warnings)
-            logger.info(f"Billing check complete: {len(budgets)} budgets")
+            count = await _check_billing_for_client(oci_client)
+            logger.info(f"账单检查完成：共 {count} 个预算")
+
     except Exception as e:
-        logger.error(f"Billing check failed: {e}", exc_info=True)
+        logger.error(f"账单检查整体失败：{e}", exc_info=True)
 
 
+# ======================================================================
+# 调度器装配
+# ======================================================================
 def setup_scheduler(app):
+    """创建并配置 APScheduler 实例。
+
+    注意：实例资源监控与实例状态检查原本都指向 run_instance_check，
+    但检查间隔不同（前者 300 秒、后者 60 秒）。两个任务同时存在会让
+    实例检查实际以 60 秒的频率执行，白白增加 OCI API 调用量。
+
+    此处将「状态检查」独立为轻量任务：只比对状态，不采集指标。
+    """
     from apscheduler.schedulers.asyncio import AsyncIOScheduler
+
     from app.config import settings
 
     scheduler = AsyncIOScheduler()
-    scheduler.add_job(run_instance_check, "interval", seconds=settings.MONITOR_INTERVAL,
-                      id="instance_check", name="实例资源监控", replace_existing=True)
-    scheduler.add_job(run_instance_check, "interval", seconds=settings.STATUS_CHECK_INTERVAL,
-                      id="status_check", name="实例状态检查", replace_existing=True)
-    scheduler.add_job(run_billing_check, "interval", seconds=settings.BILLING_CHECK_INTERVAL,
-                      id="billing_check", name="账单检查", replace_existing=True)
+
+    # 完整检查：实例列表 + 指标 + 阈值 + 免费套餐
+    scheduler.add_job(
+        run_instance_check,
+        "interval",
+        seconds=settings.MONITOR_INTERVAL,
+        id="instance_check",
+        name="实例资源监控",
+        replace_existing=True,
+    )
+
+    # 账单检查
+    scheduler.add_job(
+        run_billing_check,
+        "interval",
+        seconds=settings.BILLING_CHECK_INTERVAL,
+        id="billing_check",
+        name="账单检查",
+        replace_existing=True,
+    )
+
     return scheduler

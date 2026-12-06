@@ -1,9 +1,29 @@
+# OCI Monitor 运行依赖
+# 全部为纯 Python 包，无需编译，x86_64 与 ARM64 均可直接安装
+
+# OCI 官方 Python SDK
+# 注意：SDK 在 2.x 版本中修改了多处命名（类名、参数名），
+# 代码已做兼容处理，但建议使用较新版本
 oci>=2.90.0
+
+# Web 框架与 ASGI 服务器
 fastapi>=0.104.0
 uvicorn>=0.24.0
+
+# 定时任务调度
 apscheduler>=3.10.0
+
+# 异步 HTTP 客户端（用于发送 Webhook）
 httpx>=0.25.0
+
+# HTML 模板渲染
 jinja2>=3.1.0
+
+# 读取 .env 配置文件
 python-dotenv>=1.0.0
+
+# 异步 SQLite 驱动
 aiosqlite>=0.19.0
+
+# 表单解析（登录页需要）
 python-multipart>=0.0.6

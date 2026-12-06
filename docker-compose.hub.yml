@@ -1,14 +1,30 @@
+# ============================================================
+# OCI Monitor 部署配置（Docker Hub 镜像版）
+#
+# 直接从 Docker Hub 拉取现成镜像，无需本地构建。
+#
+# ⚠️ 重要提示
+# Docker Hub 上的 serenalee/oci-monitor:latest 仅有 amd64 架构，
+# 在 ARM 服务器（如 Oracle Cloud A1.Flex / 树莓派 / Apple Silicon）上
+# 启动会报错：exec /usr/local/bin/uvicorn: exec format error
+#
+# ARM 用户请改用 docker-compose.yml 中的本地构建方式。
+# ============================================================
+
 services:
   oci-monitor:
     image: serenalee/oci-monitor:latest
     container_name: oci-monitor
     restart: unless-stopped
+
     ports:
       - "8123:8199"
+
     volumes:
       - ./config:/app/config:ro
       - ./data:/app/data
       - ./.env:/app/.env:ro
+
     environment:
       - TZ=Asia/Shanghai
       - WEB_USERNAME=admin

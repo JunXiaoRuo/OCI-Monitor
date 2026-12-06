@@ -1,41 +1,61 @@
-version: "3.8"
+# ============================================================
+# OCI Monitor 部署配置（本地构建版）
+#
+# 使用前：
+#   1. 把 OCI API 私钥放到 ./config/oci_api_key.pem
+#   2. 修改下方 WEB_USERNAME / WEB_PASSWORD
+#   3. 执行 docker compose up -d --build
+#
+# 访问：http://<服务器IP>:8199
+# ============================================================
 
 services:
   oci-monitor:
+    # 使用本地构建的镜像；若直接拉取官方镜像可改为 serenalee/oci-monitor:latest
+    # 注意：官方镜像仅有 amd64 版本，ARM 服务器（如 Oracle A1.Flex）需本地构建
     build: .
+    image: oci-monitor:local
     container_name: oci-monitor
     restart: unless-stopped
+
     ports:
-      - "${WEB_PORT:-8199}:8199"
+      # 冒号左侧为宿主机端口，可按需修改
+      - "8199:8199"
+
     volumes:
-      # OCI config file and API key
+      # 配置目录只读挂载：存放 OCI API 私钥
       - ./config:/app/config:ro
-      # Persistent database
+      # 数据目录可写：存放 SQLite 数据库，重启不丢数据
       - ./data:/app/data
+
     environment:
+      # ---- 时区 ----
       - TZ=Asia/Shanghai
-      # Web panel
-      - WEB_PORT=8199
+
+      # ---- 登录保护（留空则面板不设密码，内网使用也要设）----
       - WEB_USERNAME=admin
       - WEB_PASSWORD=changeme
-      # OCI credentials (fill in your own)
-      # - OCI_TENANCY_OCID=
-      # - OCI_USER_OCID=
-      # - OCI_FINGERPRINT=
-      # - OCI_REGION=ap-tokyo-1
-      # Webhook (optional)
-      # - WEBHOOK_URL=
-      # - WEBHOOK_TYPE=custom
-      # Monitor intervals (seconds)
-      # - MONITOR_INTERVAL=300
-      # - BILLING_CHECK_INTERVAL=3600
-      # Alert thresholds
+
+      # ---- 会话签名密钥（建议改成随机字符串）----
+      # 不设置时会回退使用 WEB_PASSWORD，改密码会导致所有会话失效
+      # - SECRET_KEY=请替换为随机字符串
+
+      # ---- 监控间隔（秒）----
+      # - MONITOR_INTERVAL=300          # 实例资源采集间隔
+      # - BILLING_CHECK_INTERVAL=3600   # 账单检查间隔
+
+      # ---- 告警阈值（百分比）----
       # - ALERT_CPU_THRESHOLD=85
       # - ALERT_MEMORY_THRESHOLD=90
-      # - ALERT_DISK_THRESHOLD=85
-      # - ALERT_BUDGET_LIMIT=0
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8199/login"]
-      interval: 60s
-      timeout: 10s
-      retries: 3
+
+      # ---- Webhook 通知（可选）----
+      # 类型支持：wecom（企业微信）/ feishu（飞书）/ dingtalk（钉钉）/ custom
+      # - WEBHOOK_URL=https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=你的KEY
+      # - WEBHOOK_TYPE=wecom
+
+      # ---- OCI 认证（也可在面板中添加，面板优先）----
+      # - OCI_TENANCY_OCID=ocid1.tenancy.oc1..
+      # - OCI_USER_OCID=ocid1.user.oc1..
+      # - OCI_FINGERPRINT=aa:bb:cc:...
+      # - OCI_REGION=us-phoenix-1
+      # - OCI_KEY_FILE=/app/config/oci_api_key.pem
