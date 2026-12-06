@@ -202,6 +202,15 @@ class Settings:
     SILENCE_STATUS_HOURS: float = _float("SILENCE_STATUS_HOURS", 0)      # 实例状态
     SILENCE_FREETIER_HOURS: float = _float("SILENCE_FREETIER_HOURS", 24)  # 免费套餐
 
+    # 账单变动通知的静默时长。
+    # 变动是**离散事件**（$0.00 → $0.01 只发生一次），不是持续状态，
+    # 因此默认 0（不静默），每次变动都通知。
+    # 若费用在几美分之间反复抖动觉得吵，可在面板调大。
+    SILENCE_BILLING_CHANGE_HOURS: float = _float("SILENCE_BILLING_CHANGE_HOURS", 0)
+
+    # 账单变动检测开关。关闭后不比对也不推送，仅保留阈值类告警。
+    NOTIFY_BILLING_CHANGE: bool = _bool("NOTIFY_BILLING_CHANGE", True)
+
     # 全局临时静默：设大于 0 时，在这个时间窗内不推送任何 Webhook。
     # 用于测速、调试、维护等不希望被打扰的场景。
     # 实现方式是记录一个截止时间戳，到期自动恢复，无需手动关闭。
@@ -236,6 +245,7 @@ class Settings:
             "SILENCE_TRAFFIC_HOURS", "SILENCE_FORECAST_HOURS",
             "SILENCE_RESOURCE_HOURS", "SILENCE_DISK_HOURS",
             "SILENCE_STATUS_HOURS", "SILENCE_FREETIER_HOURS",
+            "SILENCE_BILLING_CHANGE_HOURS", "NOTIFY_BILLING_CHANGE",
             "MUTE_UNTIL_TS",
         ]
         return {k: getattr(cls, k) for k in keys}

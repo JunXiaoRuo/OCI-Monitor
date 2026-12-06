@@ -39,7 +39,13 @@ from app.monitors.billing_monitor import (
     get_budgets,
 )
 from app.monitors.account_monitor import get_payment_model
+from app.monitors.billing_change_monitor import (
+    check_billing_changes,
+    check_forecast_changes,
+    save_billing_snapshot,
+)
 from app.monitors.freetier_monitor import check_free_tier_compliance
+from app.monitors.usage_monitor import get_usage_cost
 from app.monitors.traffic_monitor import (
     check_traffic_alerts,
     check_traffic_forecast,
@@ -52,6 +58,7 @@ from app.monitors.instance_monitor import (
     get_instance_metrics,
 )
 from app.notifier import (
+    send_billing_change_alert,
     send_budget_alert,
     send_charge_alert,
     send_free_tier_alert,
@@ -59,6 +66,7 @@ from app.notifier import (
     send_resource_alert,
     send_spend_limit_alert,
     send_traffic_alert,
+    send_usage_cost_alert,
 )
 from app.oci_client import create_client_from_account, oci_client
 
@@ -104,6 +112,7 @@ def _silence_seconds(kind: str) -> float:
         "disk": settings.SILENCE_DISK_HOURS,           # 磁盘容量
         "status": settings.SILENCE_STATUS_HOURS,       # 实例状态变更
         "freetier": settings.SILENCE_FREETIER_HOURS,   # 免费套餐超标
+        "billing_change": settings.SILENCE_BILLING_CHANGE_HOURS,  # 账单/预测变动
     }
     try:
         hours = float(mapping.get(kind, 0) or 0)
@@ -497,6 +506,57 @@ async def _check_billing_for_client(client, account_id=None, account_name=None):
                 "charge", title, w["message"], w["severity"], w)
             if await _should_send("charge", title, "spend"):
                 await send_spend_limit_alert([w])
+
+    # ---- 账单变动通知（实际花费 / 预测花费发生变化）----
+    # 与前面几种的区别：那些是「阈值型」（超过某值才报），
+    # 这里是「变动型」——金额只要变了就报，哪怕远低于阈值，
+    # 因为任何变化都可能意味着某种不该发生的计费开始了。
+    #
+    # 变动是离散事件，默认不静默（SILENCE_BILLING_CHANGE_HOURS=0）。
+    # 注意执行顺序：必须在 check_any_charge 之后，
+    # 因为后者内部会把本次花费写入 spend_tracker 作为历史基准，
+    # 若在它之前比对，就会拿自己跟自己比，永远检测不到变动。
+    if settings.NOTIFY_BILLING_CHANGE and budgets:
+        change_warnings = await check_billing_changes(budgets)
+        for w in change_warnings:
+            title = f"{prefix}账单变动"
+            await db.save_alert(
+                "charge", title, w["message"], w["severity"], w)
+            if await _should_send("charge", title, "billing_change"):
+                await send_billing_change_alert([w])
+
+        forecast_warnings = await check_forecast_changes(budgets)
+        for w in forecast_warnings:
+            title = f"{prefix}预测变动"
+            await db.save_alert(
+                "budget", title, w["message"], w["severity"], w)
+            if await _should_send("budget", title, "billing_change"):
+                await send_billing_change_alert([w])
+
+        # 全部检测完成后，才把本次预测值写为下次的比对基准。
+        # 若提前写入，本轮告警就永远触发不了（自己跟自己比）。
+        await save_billing_snapshot(budgets)
+
+    # ---- 用量与成本（OCI Usage API，比预算的 actual_spend 更及时）----
+    # 数据延迟约 4 小时（预算约 16 小时），且能按服务拆分，
+    # 用于定位「到底是哪个服务在花钱」。
+    usage = get_usage_cost(client=client)
+    if usage.get("available"):
+        logger.info(
+            f"用量查询：本月合计 ${usage.get('total') or 0:.4f}"
+            f"（数据滞后 {usage.get('lag_hours')} 小时）"
+        )
+        # 有非零费用时推送一次明细；静默用「费用告警」的同一套设置，
+        # 因为它们语义相近，都是「已经开始花钱了」。
+        if (usage.get("total") or 0) > 0:
+            title = f"{prefix}用量计费"
+            await db.save_alert(
+                "charge", title,
+                f"本月已产生费用 ${usage['total']:.4f}", "warning", usage)
+            if await _should_send("charge", title, "charge"):
+                await send_usage_cost_alert(usage)
+    else:
+        logger.warning(f"用量查询跳过：{usage.get('reason')}")
 
     logger.info(
         f"账单检查：{account_name or 'default'} — {len(budgets)} 个预算")

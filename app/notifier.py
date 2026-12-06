@@ -259,6 +259,81 @@ async def send_traffic_alert(warnings: List[Dict]):
         await send_webhook(title, content, w)
 
 
+async def send_billing_change_alert(warnings: List[Dict]):
+    """发送账单变动通知（实际花费或预测花费发生变化）。
+
+    与其它告警的区别：
+      · 本函数描述的是「变化量」而不是「阈值」
+      · 因此消息里必须同时给出旧值和新值，否则用户看不出变了多少
+    """
+    if not warnings:
+        return
+
+    for w in warnings:
+        is_forecast = w.get("kind") == "forecast"
+        if is_forecast:
+            title = "📈 预测花费变动"
+        elif w.get("severity") == "info":
+            title = "📉 实际花费下降"
+        else:
+            title = "💵 实际花费变动"
+
+        content = (
+            f"**预算**：{w['budget_name']}\n"
+            f"**上次**：${w['previous']:.4f}\n"
+            f"**本次**：${w['current']:.4f}\n"
+            f"**变化**：{w['diff']:+.4f}\n"
+        )
+        if "forecast" in w:
+            content += f"**当前预测**：${w['forecast']:.4f}\n"
+
+        content += (
+            f"\n---\n"
+            + ("这是 OCI 的月底花费预测，尚未实际扣费。"
+               if is_forecast
+               else "这是 OCI 侧已记录的实际花费变化。")
+            + "\n如非预期消费，请到 OCI 控制台 Cost Analysis 核对。"
+        )
+        await send_webhook(title, content, w)
+
+
+async def send_usage_cost_alert(usage: Dict):
+    """发送「本月实际花费按服务拆分」通知。
+
+    与预算告警的差异：Usage API 的数据更新更及时（约 4 小时 vs 16 小时），
+    且能看出是哪个服务在花钱，适合定位「到底哪项开始收费了」。
+    """
+    if not usage or not usage.get("available"):
+        return
+
+    total = usage.get("total") or 0
+    rows = usage.get("services") or []
+    if total <= 0:
+        return
+
+    title = f"💰 本月已产生费用：${total:.4f}"
+    lines = [
+        f"**币种**：{usage.get('currency') or 'USD'}",
+        f"**合计**：${total:.4f}",
+        "",
+        "**按服务拆分**：",
+    ]
+    for r in rows[:10]:
+        if r["amount"] > 0:
+            lines.append(f"· {r['service']}：${r['amount']:.4f}")
+
+    if usage.get("lag_hours") is not None:
+        lines.append("")
+        lines.append(f"数据更新至 {usage.get('latest_data')}"
+                     f"（滞后约 {usage['lag_hours']} 小时）")
+
+    lines.append("")
+    lines.append("---")
+    lines.append("数据来源：OCI Usage API（实际计费金额）")
+
+    await send_webhook(title, "\n".join(lines), usage)
+
+
 async def send_free_tier_alert(warnings: List[Dict]):
     """发送免费套餐额度超标告警。"""
     if not warnings:

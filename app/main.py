@@ -36,6 +36,7 @@ from app.auth import (
 from app.config import save_overrides, settings
 from app.config import SETTINGS_OVERRIDE_FILE as _SETTINGS_FILE
 from app.monitors.account_monitor import describe_payment_model
+from app.monitors.usage_monitor import get_usage_cost, summarize_for_view
 from app.monitors.freetier_monitor import check_free_tier_compliance
 from app.monitors.traffic_monitor import get_traffic_stats
 from app.notifier import send_webhook
@@ -473,6 +474,20 @@ async def dashboard(request: Request):
             payment_info = describe_payment_model(acc["payment_model"])
             break
 
+    # 用量与成本：从 Usage API 实时查（比预算的 actual_spend 新约 12 小时）。
+    # 该调用有 429 限流，因此只在已配置 OCI 时查询；失败时降级为不可用，
+    # 页面显示提示而不是报错。
+    usage_view = summarize_for_view({})
+    if await _is_oci_ready():
+        try:
+            from app.oci_client import create_client_from_account as _mk_client
+            _act = next((a for a in accounts if a.get("is_active")), None)
+            if _act:
+                _uc = _mk_client(_act)
+                usage_view = summarize_for_view(get_usage_cost(client=_uc))
+        except Exception as e:
+            logger.warning(f"页面用量查询失败（不影响其它功能）：{e}")
+
     status_history = await db.get_status_history(20)
     for h in status_history:
         h["created_at_local"] = _to_local(h.get("created_at"))
@@ -569,6 +584,7 @@ async def dashboard(request: Request):
         "disk": disk,
         "traffic": traffic_view,
         "payment": payment_info,
+        "usage": usage_view,
         "display_tz": _DISPLAY_TZ_NAME,
         "oci_configured": oci_ready,
         "webhook_configured": bool(settings.WEBHOOK_URL),
@@ -800,6 +816,11 @@ async def api_config():
             "until_ts": settings.MUTE_UNTIL_TS,
             "remain_minutes": _mute_remain_minutes(),
         },
+        # 账单变动通知
+        "billing_change": {
+            "enabled": settings.NOTIFY_BILLING_CHANGE,
+            "silence_hours": settings.SILENCE_BILLING_CHANGE_HOURS,
+        },
         "settings_file": str(_SETTINGS_FILE),
         "settings_file_saved": _SETTINGS_FILE.exists(),
     }
@@ -921,6 +942,20 @@ async def api_update_settings(request: Request):
         until = _time.time() + minutes * 60 if minutes > 0 else 0
         _set("MUTE_UNTIL_TS", "MUTE_UNTIL_TS", until,
              f"全局静默：{minutes} 分钟" if minutes > 0 else "全局静默：已解除")
+
+    # ---- 通知开关 ----
+    if "notify_billing_change" in data:
+        val = bool(data["notify_billing_change"])
+        _set("NOTIFY_BILLING_CHANGE", "NOTIFY_BILLING_CHANGE", val,
+             f"账单变动通知：{'开' if val else '关'}")
+
+    if "silence_billing_change_hours" in data:
+        try:
+            val = max(0.0, round(float(data["silence_billing_change_hours"]), 2))
+        except (TypeError, ValueError):
+            val = 0.0
+        _set("SILENCE_BILLING_CHANGE_HOURS", "SILENCE_BILLING_CHANGE_HOURS", val,
+             f"账单变动静默：{val:g} 小时" if val > 0 else "账单变动静默：关闭")
 
     # ---- 通知开关 ----
     if "notify_instance_status" in data:

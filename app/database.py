@@ -107,6 +107,7 @@ async def init_db():
             CREATE TABLE IF NOT EXISTS spend_tracker (
                 budget_id TEXT PRIMARY KEY,
                 last_known_spend REAL,
+                last_known_forecast REAL,
                 first_detected TEXT,
                 last_checked TEXT
             )
@@ -128,6 +129,8 @@ async def init_db():
             # PAYG 账户超出免费额度会直接扣费，与 Always Free 的风险完全不同，
             # 面板需要据此切换标签与告警策略。
             "ALTER TABLE oci_accounts ADD COLUMN payment_model TEXT",
+            # 上次记录的预测花费，用于「预测变动」检测。
+            "ALTER TABLE spend_tracker ADD COLUMN last_known_forecast REAL",
         ]
         for sql in migrations:
             try:
@@ -394,5 +397,40 @@ async def save_known_spend(budget_id, spend):
                    last_known_spend = excluded.last_known_spend,
                    last_checked     = excluded.last_checked""",
             (budget_id, spend, now, now),
+        )
+        await db.commit()
+
+
+async def get_last_known_forecast(budget_id):
+    """读取上次记录的预测花费。
+
+    返回 None 表示从未记录过（首次运行），调用方应据此跳过变动告警，
+    避免一上线就误报。
+    """
+    async with aiosqlite.connect(settings.DB_PATH) as db:
+        cursor = await db.execute(
+            "SELECT last_known_forecast FROM spend_tracker WHERE budget_id=?",
+            (budget_id,))
+        row = await cursor.fetchone()
+        return row[0] if row else None
+
+
+async def save_known_forecast(budget_id, forecast):
+    """记录某预算的最新预测花费，供下次比对。
+
+    与 save_known_spend 分开写而不是合并成一条 UPDATE：
+    实际花费的写入时机在变动检测之前（check_any_charge 内部即写），
+    而预测值需要在全部检测完成后再写，否则会拿自己跟自己比。
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    async with aiosqlite.connect(settings.DB_PATH) as db:
+        await db.execute(
+            """INSERT INTO spend_tracker
+               (budget_id, last_known_forecast, first_detected, last_checked)
+               VALUES (?,?,?,?)
+               ON CONFLICT(budget_id) DO UPDATE SET
+                   last_known_forecast = excluded.last_known_forecast,
+                   last_checked        = excluded.last_checked""",
+            (budget_id, forecast, now, now),
         )
         await db.commit()
