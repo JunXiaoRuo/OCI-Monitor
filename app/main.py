@@ -14,6 +14,7 @@ Web 服务入口
 """
 
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -30,7 +31,8 @@ from app.auth import (
     is_auth_required,
     verify_session_token,
 )
-from app.config import settings
+from app.config import save_overrides, settings
+from app.config import SETTINGS_OVERRIDE_FILE as _SETTINGS_FILE
 from app.monitors.freetier_monitor import check_free_tier_compliance
 from app.notifier import send_webhook
 from app.scheduler import run_billing_check, run_instance_check, setup_scheduler
@@ -54,6 +56,21 @@ async def lifespan(app: FastAPI):
     global scheduler
 
     await db.init_db()
+
+    # 启动时打印关键配置，便于确认面板设置是否已从文件正确加载
+    if settings.WEBHOOK_URL:
+        masked = settings.WEBHOOK_URL
+        # 隐藏 URL 中的密钥部分，避免日志泄露
+        if "key=" in masked:
+            masked = masked.split("key=")[0] + "key=***"
+        elif "access_token=" in masked:
+            masked = masked.split("access_token=")[0] + "access_token=***"
+        logger.info(f"Webhook 已配置：类型={settings.WEBHOOK_TYPE}，地址={masked}")
+    else:
+        logger.warning("Webhook 未配置，告警只会记录到面板，不会推送")
+
+    if _SETTINGS_FILE.exists():
+        logger.info(f"已加载面板设置文件：{_SETTINGS_FILE}")
 
     oci_ready = await _is_oci_ready()
     if oci_ready:
@@ -231,7 +248,6 @@ async def dashboard(request: Request):
         "webhook_configured": bool(settings.WEBHOOK_URL),
     })
 
-
 # ======================================================================
 # 账号管理 API
 # ======================================================================
@@ -386,8 +402,23 @@ async def api_trigger_free_tier_check():
 # ======================================================================
 @app.get("/api/config")
 async def api_config():
-    """返回当前生效的配置。"""
+    """返回当前生效的配置，并标明各项来源。
+
+    source 字段说明：
+      env     来自环境变量（docker-compose 的 environment），面板改不动
+      file    来自面板设置覆盖文件，重启后依然保留
+      default 使用代码默认值
+    """
+    from app.config import get_override_keys
+
     oci_ready = await _is_oci_ready()
+
+    def _source(env_key: str) -> str:
+        if os.getenv(env_key) not in (None, ""):
+            return "env"
+        if env_key in get_override_keys():
+            return "file"
+        return "default"
 
     return {
         "oci_configured": oci_ready,
@@ -395,6 +426,7 @@ async def api_config():
         "webhook_configured": bool(settings.WEBHOOK_URL),
         "webhook_url": settings.WEBHOOK_URL,
         "webhook_type": settings.WEBHOOK_TYPE,
+        "webhook_source": _source("WEBHOOK_URL"),
         "monitor_interval": settings.MONITOR_INTERVAL,
         "status_check_interval": settings.STATUS_CHECK_INTERVAL,
         "billing_check_interval": settings.BILLING_CHECK_INTERVAL,
@@ -409,78 +441,115 @@ async def api_config():
             "resource_alert": settings.NOTIFY_RESOURCE_ALERT,
             "billing": settings.NOTIFY_BILLING,
         },
+        "settings_file": str(_SETTINGS_FILE),
+        "settings_file_saved": _SETTINGS_FILE.exists(),
     }
 
 
 @app.post("/api/settings")
 async def api_update_settings(request: Request):
-    """在线修改配置，立即生效（无需重启容器）。
+    """在线修改配置：立即生效，并写入文件持久化。
 
-    注意：这里修改的是内存中的 settings 对象，容器重启后会恢复为
-    docker-compose.yml 或 .env 中的值。如需持久化请直接改配置文件。
+    与旧版的关键差异：
+      旧版只修改内存中的 settings 对象，容器一重启（重建镜像、docker compose
+      restart、服务器重启）所有面板设置都会丢失。
+      本版把改动同时写入 data/settings_override.json，该文件位于数据卷中，
+      容器重建后仍会保留，因此 Webhook 等配置不会再次莫名消失。
+
+    仍有例外：若某项在 docker-compose.yml 的 environment 中显式设置，
+    环境变量优先级最高，面板改不动它，此时会在返回信息中提示。
     """
     global scheduler
 
     data = await request.json()
     updated = []
+    persisted = {}
+    locked_by_env = []
+
+    def _set(attr: str, env_key: str, value, label: str):
+        """写入内存并登记持久化；若该键来自环境变量则记录为不可覆盖。"""
+        if os.getenv(env_key) not in (None, ""):
+            locked_by_env.append(env_key)
+        setattr(settings, attr, value)
+        persisted[attr] = value
+        updated.append(label)
 
     # ---- 各类检查间隔 ----
     if "monitor_interval" in data:
         val = max(60, int(data["monitor_interval"]))
-        settings.MONITOR_INTERVAL = val
-        updated.append(f"资源监控间隔：{val} 秒")
+        _set("MONITOR_INTERVAL", "MONITOR_INTERVAL", val, f"资源监控间隔：{val} 秒")
         if scheduler:
             scheduler.reschedule_job("instance_check", trigger="interval", seconds=val)
 
     if "status_check_interval" in data:
         val = max(30, int(data["status_check_interval"]))
-        settings.STATUS_CHECK_INTERVAL = val
-        updated.append(f"状态检查间隔：{val} 秒")
+        _set("STATUS_CHECK_INTERVAL", "STATUS_CHECK_INTERVAL", val, f"状态检查间隔：{val} 秒")
         # 说明：状态检查已合并进实例检查，此处仅记录配置值
 
     if "billing_check_interval" in data:
         val = max(300, int(data["billing_check_interval"]))
-        settings.BILLING_CHECK_INTERVAL = val
-        updated.append(f"账单检查间隔：{val} 秒")
+        _set("BILLING_CHECK_INTERVAL", "BILLING_CHECK_INTERVAL", val, f"账单检查间隔：{val} 秒")
         if scheduler:
             scheduler.reschedule_job("billing_check", trigger="interval", seconds=val)
 
     # ---- 告警阈值 ----
     if "alert_cpu_threshold" in data:
-        settings.ALERT_CPU_THRESHOLD = int(data["alert_cpu_threshold"])
-        updated.append(f"CPU 阈值：{settings.ALERT_CPU_THRESHOLD}%")
+        val = int(data["alert_cpu_threshold"])
+        _set("ALERT_CPU_THRESHOLD", "ALERT_CPU_THRESHOLD", val, f"CPU 阈值：{val}%")
 
     if "alert_memory_threshold" in data:
-        settings.ALERT_MEMORY_THRESHOLD = int(data["alert_memory_threshold"])
-        updated.append(f"内存阈值：{settings.ALERT_MEMORY_THRESHOLD}%")
+        val = int(data["alert_memory_threshold"])
+        _set("ALERT_MEMORY_THRESHOLD", "ALERT_MEMORY_THRESHOLD", val, f"内存阈值：{val}%")
 
     if "alert_disk_threshold" in data:
-        settings.ALERT_DISK_THRESHOLD = int(data["alert_disk_threshold"])
-        updated.append(f"磁盘阈值：{settings.ALERT_DISK_THRESHOLD}%（OCI 无磁盘使用率指标，当前不生效）")
+        val = int(data["alert_disk_threshold"])
+        _set("ALERT_DISK_THRESHOLD", "ALERT_DISK_THRESHOLD", val,
+             f"磁盘阈值：{val}%（OCI 无磁盘使用率指标，当前不生效）")
 
     # ---- 通知开关 ----
     if "notify_instance_status" in data:
-        settings.NOTIFY_INSTANCE_STATUS = bool(data["notify_instance_status"])
-        updated.append(f"实例状态通知：{'开' if settings.NOTIFY_INSTANCE_STATUS else '关'}")
+        val = bool(data["notify_instance_status"])
+        _set("NOTIFY_INSTANCE_STATUS", "NOTIFY_INSTANCE_STATUS", val,
+             f"实例状态通知：{'开' if val else '关'}")
 
     if "notify_resource_alert" in data:
-        settings.NOTIFY_RESOURCE_ALERT = bool(data["notify_resource_alert"])
-        updated.append(f"资源告警通知：{'开' if settings.NOTIFY_RESOURCE_ALERT else '关'}")
+        val = bool(data["notify_resource_alert"])
+        _set("NOTIFY_RESOURCE_ALERT", "NOTIFY_RESOURCE_ALERT", val,
+             f"资源告警通知：{'开' if val else '关'}")
 
     if "notify_billing" in data:
-        settings.NOTIFY_BILLING = bool(data["notify_billing"])
-        updated.append(f"账单通知：{'开' if settings.NOTIFY_BILLING else '关'}")
+        val = bool(data["notify_billing"])
+        _set("NOTIFY_BILLING", "NOTIFY_BILLING", val,
+             f"账单通知：{'开' if val else '关'}")
 
     # ---- Webhook ----
     if "webhook_url" in data:
-        settings.WEBHOOK_URL = str(data["webhook_url"]).strip()
-        updated.append("Webhook 地址已更新")
+        val = str(data["webhook_url"]).strip()
+        _set("WEBHOOK_URL", "WEBHOOK_URL", val,
+             "Webhook 地址已更新" if val else "Webhook 地址已清空")
 
     if "webhook_type" in data:
         val = str(data["webhook_type"]).strip().lower()
         if val in ("custom", "wecom", "feishu", "dingtalk"):
-            settings.WEBHOOK_TYPE = val
-            updated.append(f"Webhook 类型：{val}")
+            _set("WEBHOOK_TYPE", "WEBHOOK_TYPE", val, f"Webhook 类型：{val}")
 
-    logger.info(f"配置已更新：{', '.join(updated) if updated else '无变更'}")
-    return {"message": "设置已更新", "updated": updated}
+    # ---- 持久化到文件 ----
+    ok = save_overrides(persisted) if persisted else True
+
+    logger.info(
+        f"配置已更新：{', '.join(updated) if updated else '无变更'}"
+        f"（持久化{'成功' if ok else '失败'}）"
+    )
+
+    message = "设置已更新并已保存"
+    if not ok:
+        message = "设置已在当前会话生效，但写入文件失败，重启后会丢失"
+    if locked_by_env:
+        message += f"；以下项由环境变量固定，面板修改重启后会被覆盖：{', '.join(sorted(set(locked_by_env)))}"
+
+    return {
+        "message": message,
+        "updated": updated,
+        "persisted": ok,
+        "locked_by_env": sorted(set(locked_by_env)),
+    }
