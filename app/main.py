@@ -463,6 +463,8 @@ async def dashboard(request: Request):
             b["percentage"] = round(spent / amt * 100, 1) if amt > 0 else None
         except (TypeError, ValueError):
             b["percentage"] = None
+        # 每个预算各自的 OCI 重算时刻（数据库存的是 UTC ISO，需转本地）
+        b["time_spend_computed_local"] = _to_local(b.get("time_spend_computed"))
     accounts = await db.get_accounts()
 
     # 账户计费模式（PAYG / FREE_TIER）：决定账单卡片显示哪个标签。
@@ -485,6 +487,11 @@ async def dashboard(request: Request):
             if _act:
                 _uc = _mk_client(_act)
                 usage_view = summarize_for_view(get_usage_cost(client=_uc))
+                # 两个时间都转成本地时区：
+                #   fetched_local  本次向 OCI 查询的时刻
+                #   latest_local   OCI 侧数据结算到的时刻（数据新鲜度）
+                usage_view["fetched_local"] = _to_local(usage_view.get("fetched_at"))
+                usage_view["latest_local"] = _to_local(usage_view.get("latest_local"))
         except Exception as e:
             logger.warning(f"页面用量查询失败（不影响其它功能）：{e}")
 

@@ -180,12 +180,16 @@ def get_usage_cost(client=None) -> Dict[str, Any]:
         ]
 
         # ---- 2. 查最新数据点（用 HOURLY，找到数据结算到哪一刻）----
-        # 单独查最近 48 小时即可，窗口小、返回快，避免一次拉太多明细。
+        # ⚠️ 两个实测限制：
+        #   1. HOURLY 粒度的查询窗口**不能超过 36 小时**，否则报
+        #      "Hourly range is more than 36 hours"。因此这里用 30 小时留余量。
+        #   2. 该查询是第二次 API 调用，容易触发 429。失败时不影响主流程
+        #      （总额已经拿到），只是页面不显示「数据结算至」那一行。
         latest_iso = None
         lag_hours = None
         try:
             h_end = _align_hour(now)
-            h_start = h_end - timedelta(hours=48)
+            h_start = h_end - timedelta(hours=30)
             h_details = RequestSummarizedUsagesDetails(
                 tenant_id=client.tenancy_ocid,
                 time_usage_started=h_start,
@@ -207,7 +211,10 @@ def get_usage_cost(client=None) -> Dict[str, Any]:
                 )
         except Exception as e:
             # 最新数据点查询失败不影响主流程（总额已经拿到了）
-            logger.debug(f"查询最新数据点失败：{type(e).__name__}: {str(e)[:120]}")
+            logger.info(
+                f"查询最新数据点失败（不影响总额）："
+                f"{getattr(e, 'message', str(e))[:120]}"
+            )
 
         # ---- 3. 按天汇总（用于展示走势）----
         day_agg: Dict[str, float] = {}
@@ -282,4 +289,8 @@ def summarize_for_view(usage: Dict[str, Any]) -> Dict[str, Any]:
         "all_free": not nonzero,
         "latest_data": usage.get("latest_data"),
         "lag_hours": usage.get("lag_hours"),
+        # 本次查询时刻：让用户知道这个数字是何时去 OCI 取的
+        "fetched_at": usage.get("fetched_at"),
+        # 数据结算时刻（OCI 侧真实算到哪一刻），与 fetched_at 语义不同
+        "latest_local": usage.get("latest_data"),
     }

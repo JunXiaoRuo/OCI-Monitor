@@ -475,9 +475,14 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
                             </div>{% endif %}{% endfor %}
                         </div>
                         {% endif %}
-                        {% if usage.lag_hours is not none %}
+                        {% if usage.latest_local %}
                         <div style="margin-top:8px;font-size:10px;color:var(--text3);opacity:.8;">
-                            数据结算至 {{ usage.latest_data[:16] }} · 滞后约 {{ usage.lag_hours }} 小时
+                            数据结算至 {{ usage.latest_local }}{% if usage.lag_hours is not none %} · 滞后约 {{ usage.lag_hours }} 小时{% endif %}
+                            {% if usage.fetched_local %}<br>本次查询 {{ usage.fetched_local }}{% endif %}
+                        </div>
+                        {% elif usage.fetched_local %}
+                        <div style="margin-top:8px;font-size:10px;color:var(--text3);opacity:.8;">
+                            本次查询 {{ usage.fetched_local }}（未能确定数据结算时刻）
                         </div>
                         {% endif %}
                     {% else %}
@@ -519,6 +524,13 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
                         {% endif %}
                     </div>
                     {% if b.budget_type %}<div style="margin-top:6px;font-size:10px;color:var(--text3);opacity:.7;">周期 PERIOD：{{ b.budget_type }}</div>{% endif %}
+                    {# 每个预算各自的重算时刻：不同预算可能由 OCI 在不同时间重算，
+                       不显示的话用户无法判断这个金额有多新 #}
+                    {% if b.time_spend_computed_local %}
+                    <div style="margin-top:4px;font-size:10px;color:var(--text3);opacity:.7;">
+                        数据重算于 {{ b.time_spend_computed_local }}（OCI 侧）
+                    </div>
+                    {% endif %}
                 </div>{% endfor %}
             </div>
         </div>
