@@ -44,7 +44,8 @@ async def init_db():
                 key_file TEXT NOT NULL,
                 is_active INTEGER DEFAULT 1,
                 created_at TEXT,
-                last_check TEXT
+                last_check TEXT,
+                payment_model TEXT
             )
         """)
 
@@ -123,6 +124,10 @@ async def init_db():
             # actual_spend 不是实时值，OCI 会周期性重算，必须把重算时间
             # 一并存下来并在界面展示，否则用户会误以为金额是实时的。
             "ALTER TABLE budgets ADD COLUMN time_spend_computed TEXT",
+            # 租户计费模式（PAYG / FREE_TIER）。
+            # PAYG 账户超出免费额度会直接扣费，与 Always Free 的风险完全不同，
+            # 面板需要据此切换标签与告警策略。
+            "ALTER TABLE oci_accounts ADD COLUMN payment_model TEXT",
         ]
         for sql in migrations:
             try:
@@ -184,6 +189,23 @@ async def update_account_check(account_id: int):
     async with aiosqlite.connect(settings.DB_PATH) as db:
         await db.execute(
             "UPDATE oci_accounts SET last_check=? WHERE id=?", (now, account_id))
+        await db.commit()
+
+
+async def update_account_payment_model(account_id: int, model: str):
+    """保存账号的计费模式（PAYG / FREE_TIER 等）。
+
+    该值变化频率极低（只有升级账户时才会变），因此不做缓存或去重，
+    每次检查拿到新值就覆盖；拿到 None 时调用方不会调用本函数，
+    避免因一次查询失败把已知的正确值清空。
+    """
+    if not model:
+        return
+    async with aiosqlite.connect(settings.DB_PATH) as db:
+        await db.execute(
+            "UPDATE oci_accounts SET payment_model=? WHERE id=?",
+            (str(model).upper(), account_id),
+        )
         await db.commit()
 
 

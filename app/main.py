@@ -35,6 +35,7 @@ from app.auth import (
 )
 from app.config import save_overrides, settings
 from app.config import SETTINGS_OVERRIDE_FILE as _SETTINGS_FILE
+from app.monitors.account_monitor import describe_payment_model
 from app.monitors.freetier_monitor import check_free_tier_compliance
 from app.monitors.traffic_monitor import get_traffic_stats
 from app.notifier import send_webhook
@@ -463,6 +464,15 @@ async def dashboard(request: Request):
             b["percentage"] = None
     accounts = await db.get_accounts()
 
+    # 账户计费模式（PAYG / FREE_TIER）：决定账单卡片显示哪个标签。
+    # 取第一个已激活账号的值；多账号下若各账号类型不同，以第一个为准，
+    # 并在页面上如实显示其原始值，不做猜测。
+    payment_info = describe_payment_model(None)
+    for acc in accounts:
+        if acc.get("is_active") and acc.get("payment_model"):
+            payment_info = describe_payment_model(acc["payment_model"])
+            break
+
     status_history = await db.get_status_history(20)
     for h in status_history:
         h["created_at_local"] = _to_local(h.get("created_at"))
@@ -558,6 +568,7 @@ async def dashboard(request: Request):
         "scheduler_status": scheduler_status,
         "disk": disk,
         "traffic": traffic_view,
+        "payment": payment_info,
         "display_tz": _DISPLAY_TZ_NAME,
         "oci_configured": oci_ready,
         "webhook_configured": bool(settings.WEBHOOK_URL),

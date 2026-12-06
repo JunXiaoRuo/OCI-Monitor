@@ -421,8 +421,21 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
             </div>
         </div>
         <div class="card" style="--ca:rgba(0,255,136,.3);--cg:rgba(0,255,136,.06);">
-            <div class="card-h"><span class="t">💰 账单 BILLING</span><span class="tag on">永久免费 ALWAYS FREE</span></div>
+            {# 标签按真实计费模式渲染：PAYG 与 Always Free 的费用风险完全不同，
+               写死「永久免费」会让 PAYG 用户误以为不会被扣费。 #}
+            <div class="card-h"><span class="t">💰 账单 BILLING</span><span class="tag {{ payment.tag }}">{{ payment.label_cn }} {{ payment.label_en }}</span></div>
             <div class="card-b">
+                {% if payment.is_payg %}
+                {# PAYG 风险提示：放在最显眼的位置 #}
+                <div style="margin-bottom:14px;padding:10px 12px;border-radius:10px;background:rgba(251,191,36,.06);border:1px solid rgba(251,191,36,.2);font-size:12px;line-height:1.6;color:var(--text2);">
+                    ⚠️ <strong>按量付费账户</strong>：超出免费额度会<strong>直接扣费</strong>，不会自动停用。<br>
+                    免费额度内（2 OCPU / 12 GB、每月 10 TB 出站）仍为 $0。
+                </div>
+                {% elif not payment.known %}
+                <div style="margin-bottom:14px;padding:10px 12px;border-radius:10px;background:rgba(168,85,247,.06);border:1px solid rgba(168,85,247,.2);font-size:12px;line-height:1.6;color:var(--text3);">
+                    ℹ️ 无法获取计费模式：{{ payment.risk_note }}
+                </div>
+                {% endif %}
                 <div class="bill-hero">
                     <div class="bl">当前花费 CURRENT SPEND</div>
                     <div class="ba {% if billing_summary.total_spend > 0 %}charged{% else %}zero{% endif %}">${{ "%.2f"|format(billing_summary.total_spend) }}</div>

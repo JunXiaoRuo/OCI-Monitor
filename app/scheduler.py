@@ -38,6 +38,7 @@ from app.monitors.billing_monitor import (
     check_spend_limit,
     get_budgets,
 )
+from app.monitors.account_monitor import get_payment_model
 from app.monitors.freetier_monitor import check_free_tier_compliance
 from app.monitors.traffic_monitor import (
     check_traffic_alerts,
@@ -227,8 +228,15 @@ async def _check_instances_for_client(client, account_id=None, account_name=None
             await send_resource_alert(new_alerts)
 
     # ---- 免费套餐合规 ----
+    # 传入计费模式，使超额度提示的措辞能区分 PAYG（会扣费）与 Always Free（资源受限）。
+    # 这里现查一次而不是依赖数据库缓存，避免首次运行时数据库还没有该值。
+    try:
+        _pm = get_payment_model(client=client)
+    except Exception:
+        _pm = None
     ft_result = await check_free_tier_compliance(
-        client=client, account_id=account_id, account_name=account_name)
+        client=client, account_id=account_id, account_name=account_name,
+        payment_model=_pm)
     for w in ft_result.get("warnings", []):
         # severity=info 属于提示性信息（如老用户保留了 4 OCPU），不入库不推送
         if w["severity"] != "info":
@@ -287,6 +295,15 @@ async def run_instance_check():
                     await _check_instances_for_client(
                         client, account_id=acc["id"], account_name=acc["name"])
                     await db.update_account_check(acc["id"])
+
+                    # 顺带刷新计费模式（PAYG / FREE_TIER）。
+                    # 放在实例检查里做是因为二者同频，且该值几乎不变，
+                    # 不需要单独的任务。查询失败时返回 None，
+                    # update_account_payment_model 会直接跳过，
+                    # 避免把已知的正确值覆盖成空。
+                    model = get_payment_model(client=client)
+                    if model:
+                        await db.update_account_payment_model(acc["id"], model)
                 except Exception as e:
                     logger.error(
                         f"账号 {acc['name']} 检查失败：{e}", exc_info=True)

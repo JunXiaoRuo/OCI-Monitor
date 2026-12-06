@@ -118,13 +118,20 @@ class Settings:
     # 本项针对的是面板自行读取的文件系统容量（见 main.py 的 _disk_usage）。
     ALERT_DISK_THRESHOLD: int = _int("ALERT_DISK_THRESHOLD", 85)
     # 预算告警金额（美元）。含义：OCI 账户的实际花费一旦超过这个金额，
-    # 就立即推送 Webhook 通知。0 表示不启用该项（默认值，避免误报）。
+    # 就立即推送 Webhook 通知。0 表示不启用该项。
+    #
+    # 默认值取 $0.01 而非 0：
+    #   本面板主要面对 PAYG（按量付费）账户。与 Always Free 不同，
+    #   PAYG 超出免费额度**会直接扣费**而不是服务不可用，因此任何非零花费
+    #   都应尽快知晓。0.01 相当于"只要产生任何费用就告警"，
+    #   配合 SILENCE_SPEND_HOURS（默认 6 小时静默）不会刷屏。
+    #   若确实不想启用，在面板里填 0 即可。
     #
     # 与 OCI 预算（Budget）的区别：
     #   · OCI 预算的金额是在 OCI 控制台里创建的，代码只能读取（见 billing_monitor.get_budgets）
     #   · 本项是面板自己定义的阈值，只用于本地判断是否发通知，不会影响 OCI 计费
     #   · 两者互不影响，可同时启用（预算使用率 90%/100% + 自定义金额超限）
-    ALERT_BUDGET_LIMIT: float = _float("ALERT_BUDGET_LIMIT", 0.0)
+    ALERT_BUDGET_LIMIT: float = _float("ALERT_BUDGET_LIMIT", 0.01)
 
     # ==================================================================
     # 流量监控（基于 vnStat）

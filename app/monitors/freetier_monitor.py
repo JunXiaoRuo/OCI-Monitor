@@ -66,13 +66,17 @@ def parse_shape(shape: str) -> Dict[str, Any]:
 
 async def check_free_tier_compliance(client: OCIClient = None,
                                      account_id: int = None,
-                                     account_name: str = None) -> Dict[str, Any]:
+                                     account_name: str = None,
+                                     payment_model: str = None) -> Dict[str, Any]:
     """检查账号下所有实例是否在免费套餐额度内。
 
     参数:
-        client       OCI 客户端；为空时使用全局单例
-        account_id   账号 ID（多账号场景使用）
-        account_name 账号名称
+        client        OCI 客户端；为空时使用全局单例
+        account_id    账号 ID（多账号场景使用）
+        account_name  账号名称
+        payment_model 计费模式（PAYG / FREE_TIER）。传入后告警措辞会据此调整：
+                      Always Free 超额度一般是资源受限，PAYG 超额度会真实扣费。
+                      不传或传 None 时按「未知」处理，措辞保持中性。
 
     返回:
         {
@@ -153,6 +157,17 @@ async def check_free_tier_compliance(client: OCIClient = None,
         totals = result["totals"]
         arm_limit = FREE_TIER_LIMITS["ARM"]
 
+        # 措辞按计费模式区分：
+        #   Always Free 超出额度 → 资源受限，一般不扣费
+        #   PAYG        超出额度 → 直接按量计费，会真实扣费
+        # 原本文案统一写「老用户暂未调整」，对 PAYG 账户是误导。
+        is_payg = str(payment_model or "").upper() == "PAYG"
+        _tail = (
+            "— 按量付费账户，超出部分将产生费用"
+            if is_payg else
+            "— 老用户暂未调整，超出部分通常不额外收费"
+        )
+
         # 老用户可能保留 4 OCPU / 24 GB 的历史配置，故仅提示不判违规
         if totals["arm_ocpus"] > arm_limit["max_ocpus"]:
             result["compliant"] = False
@@ -161,7 +176,7 @@ async def check_free_tier_compliance(client: OCIClient = None,
                 "severity": "info",
                 "message": (
                     f"ARM OCPU: {totals['arm_ocpus']} OCPU"
-                    f"（新限制 {arm_limit['max_ocpus']}）— 老用户暂未调整"
+                    f"（新限制 {arm_limit['max_ocpus']}）{_tail}"
                 ),
                 "current": totals["arm_ocpus"],
                 "limit": arm_limit["max_ocpus"],
@@ -174,7 +189,7 @@ async def check_free_tier_compliance(client: OCIClient = None,
                 "severity": "info",
                 "message": (
                     f"ARM 内存: {totals['arm_memory_gb']} GB"
-                    f"（新限制 {arm_limit['max_memory_gb']}）— 老用户暂未调整"
+                    f"（新限制 {arm_limit['max_memory_gb']}）{_tail}"
                 ),
                 "current": totals["arm_memory_gb"],
                 "limit": arm_limit["max_memory_gb"],
