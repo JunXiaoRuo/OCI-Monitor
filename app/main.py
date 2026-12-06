@@ -474,9 +474,9 @@ async def dashboard(request: Request):
             payment_info = describe_payment_model(acc["payment_model"])
             break
 
-    # 用量与成本：从 Usage API 实时查（比预算的 actual_spend 新约 12 小时）。
-    # 该调用有 429 限流，因此只在已配置 OCI 时查询；失败时降级为不可用，
-    # 页面显示提示而不是报错。
+    # 用量与成本：从 Usage API 查（比预算的 actual_spend 新约 12 小时）。
+    # 该调用有 429 限流，get_usage_cost 内部带 300 秒缓存，
+    # 因此页面反复刷新只会命中缓存、不会打满限额。
     usage_view = summarize_for_view({})
     if await _is_oci_ready():
         try:
@@ -810,6 +810,8 @@ async def api_config():
             "disk": settings.SILENCE_DISK_HOURS,
             "status": settings.SILENCE_STATUS_HOURS,
             "freetier": settings.SILENCE_FREETIER_HOURS,
+            # 账单变动：默认 0（不静默），因为变动是离散事件
+            "billing_change": settings.SILENCE_BILLING_CHANGE_HOURS,
         },
         # 全局临时静默：返回剩余分钟数（0 表示未启用）
         "mute": {

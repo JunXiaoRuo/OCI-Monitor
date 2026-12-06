@@ -33,10 +33,39 @@ query_type='COST' 返回的是**实际计费金额**（computed_amount），
 """
 
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("oci-monitor")
+
+# ==================== 进程内缓存 ====================
+# 为什么必须缓存：
+#   Usage API 有严格的速率限制，实测连续调用会返回
+#   "Too many requests for the user"（429）。
+#   而 dashboard 每次刷新都会读取用量数据，用户点几次刷新就会打满限额。
+#
+# 缓存策略：
+#   同一次调用在 300 秒内复用结果。该数据本身在 OCI 侧就滞后约 4 小时，
+#   5 分钟缓存不会让用户看到过时信息，却能避免 99% 的无效请求。
+#
+# 注意：缓存键用租户 OCID，多账号场景下各账号独立缓存。
+_CACHE_TTL = 300
+_cache: Dict[str, Dict[str, Any]] = {}
+
+
+def _cache_get(key: str) -> Optional[Dict[str, Any]]:
+    """取缓存；过期或不存在返回 None。"""
+    ent = _cache.get(key)
+    if not ent:
+        return None
+    if time.time() - ent["ts"] > _CACHE_TTL:
+        return None
+    return ent["data"]
+
+
+def _cache_put(key: str, data: Dict[str, Any]):
+    _cache[key] = {"ts": time.time(), "data": data}
 
 # Usage API 一笔查询最多返回的明细条数（OCI 侧默认上限较小，留余量）
 _MAX_PAGES = 5
@@ -96,6 +125,15 @@ def get_usage_cost(client=None) -> Dict[str, Any]:
     if client is None:
         from app.oci_client import oci_client
         client = oci_client
+
+    # ---- 缓存命中则直接返回，避免触发 429 ----
+    try:
+        ckey = str(client.tenancy_ocid)
+    except Exception:
+        ckey = "default"
+    cached = _cache_get(ckey)
+    if cached is not None:
+        return cached
 
     try:
         from oci.usage_api.models import RequestSummarizedUsagesDetails
@@ -186,7 +224,7 @@ def get_usage_cost(client=None) -> Dict[str, Any]:
             for k, v in sorted(day_agg.items())
         ]
 
-        return {
+        result = {
             "available": True,
             "reason": "",
             "currency": currency,
@@ -197,6 +235,9 @@ def get_usage_cost(client=None) -> Dict[str, Any]:
             "lag_hours": lag_hours,
             "fetched_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         }
+        # 成功结果写入缓存，供 TTL 内的后续请求复用，避免触发 429
+        _cache_put(ckey, result)
+        return result
 
     except Exception as e:
         msg = getattr(e, "message", None) or str(e)
