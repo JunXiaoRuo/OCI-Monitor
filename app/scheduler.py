@@ -475,12 +475,16 @@ async def run_traffic_check():
 # 调度器装配
 # ======================================================================
 def setup_scheduler(app):
+    """创建并配置 APScheduler 实例。
 
     注意：实例资源监控与实例状态检查原本都指向 run_instance_check，
     但检查间隔不同（前者 300 秒、后者 60 秒）。两个任务同时存在会让
     实例检查实际以 60 秒的频率执行，白白增加 OCI API 调用量。
 
-    此处将「状态检查」独立为轻量任务：只比对状态，不采集指标。
+    当前实际注册的任务：
+      instance_check  实例指标 + 资源阈值 + 磁盘容量 + 免费套餐
+      billing_check   花费与预算
+      traffic_check   本月流量额度（读 vnStat，不调用 OCI API）
     """
     from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
