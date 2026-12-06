@@ -218,7 +218,14 @@ def _traffic_view(stats: dict) -> dict:
         # vnStat 只在检测到流量变化时才写库，无流量时这个时间会停住，
         # 属于正常现象，因此额外用 stale 标记超过 10 分钟未落盘的情况。
         "updated_at": stats.get("updated_at"),
-        "updated_local": _to_local(stats.get("updated_at")),
+        # ⚠️ 这里不能用 _to_local()：vnStat 的 updated 字段存的是
+        # 宿主机本地时间（vnstatd 按本地时间写库），再套一层 UTC→本地
+        # 会凭空多出 8 小时，页面上就会显示成「27:15」这类未来时间。
+        # 因此原样截断到秒即可。
+        "updated_local": (
+            str(stats.get("updated_at"))[:19]
+            if stats.get("updated_at") else None
+        ),
         "stale": stats.get("stale", False),
         "stale_note": stats.get("stale_note", ""),
     }

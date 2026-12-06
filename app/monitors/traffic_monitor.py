@@ -99,8 +99,18 @@ def _read_kernel_counters(interface: str) -> Optional[tuple]:
       若那 60 秒内恰好没有流量，updated 时间会停在更早的时刻。
       实测出现过：数据库 5 分钟不落盘，而内核计数器一直在涨。
 
-      内核计数器是毫秒级实时更新的绝对累计值，用它可以在 vnStat 的
+      内核计数器是实时更新的绝对累计值，用它可以在 vnStat 的
       落盘空窗期补上增量，让面板显示的用量不落后。
+
+    ⚠️ 关键限制：容器内看不到宿主机的物理网卡。
+      容器默认使用独立的网络命名空间，/sys/class/net 里只有 eth0 和 lo，
+      而 vnStat 记录的是宿主机的 enp0s6。因此本函数在容器内会返回 None，
+      补齐逻辑实际不会生效——这是环境限制，不是代码缺陷。
+
+      要让补齐生效需要 --network host 或 privileged 模式，两者都会显著
+      扩大容器权限，与「最小权限」原则冲突，因此不采用。
+      当前的做法是：读不到就跳过，面板显示 vnStat 落盘时间，
+      并在滞后超过 10 分钟时给出 stale 提示。
 
     返回:
         (rx_bytes, tx_bytes)；读不到时返回 None。
@@ -236,22 +246,27 @@ def get_traffic_stats(interface: str = None) -> Dict[str, Any]:
         forecast_tb = (used_tb / days_elapsed * 30) if days_elapsed >= 2 else used_tb
 
         # ---- 判断 vnStat 数据是否滞后 ----
-        # vnStat 只在「检测到该接口流量变化」时才写库，因此无流量时
-        # updated 会停在旧时间，这是正常现象而非故障。
-        # 但若超过 10 分钟完全不落盘，说明 vnstatd 可能异常，需要提示。
+        # ⚠️ 时区要点：vnStat 的 updated 字段存的是**宿主机本地时间**，
+        # 不带时区标记（容器 TZ=Asia/Shanghai，vnstatd 也按本地时间写库）。
+        # 因此这里直接与本地当前时间比较，不能当成 UTC 处理，
+        # 否则会比真实时间多算 8 小时，导致永远判定为「未滞后」。
         stale = False
         stale_note = ""
         if updated:
             try:
                 upd_dt = datetime.fromisoformat(str(updated).replace("Z", "+00:00"))
                 if upd_dt.tzinfo is None:
-                    upd_dt = upd_dt.replace(tzinfo=timezone.utc)
-                lag = (now - upd_dt).total_seconds()
+                    # 用本地时区解释，与 vnstatd 的写入口径保持一致
+                    local_now = datetime.now()
+                    lag = (local_now - upd_dt).total_seconds()
+                else:
+                    lag = (datetime.now(timezone.utc) - upd_dt).total_seconds()
+
                 if lag > 600:
                     stale = True
                     stale_note = (
-                        f"vnStat 已 {int(lag // 60)} 分钟未写入数据库"
-                        "（已用内核计数器补齐增量），请检查 vnstatd 是否正常"
+                        f"vnStat 已 {int(lag // 60)} 分钟未写入数据库，"
+                        "请检查 vnstatd 是否正常运行"
                     )
             except (ValueError, TypeError):
                 pass
