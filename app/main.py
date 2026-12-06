@@ -494,10 +494,24 @@ async def dashboard(request: Request):
             if b.get("actual_spend"):
                 billing_summary["total_spend"] += b["actual_spend"]
         billing_summary["last_check"] = budgets[0].get("last_check")
+        # OCI 侧「实际花费」的重算时刻。取所有预算中最新的一个：
+        # 不同预算的重算时刻可能不同，展示最新的才符合"这份数据多新"的语义。
+        computed = [
+            b.get("time_spend_computed") for b in budgets
+            if b.get("time_spend_computed")
+        ]
+        if computed:
+            # ISO 字符串可直接按字典序比较，取最大值即最新
+            billing_summary["spend_computed"] = max(computed)
     else:
         billing_summary["note"] = "未设置预算监控，当前 Always Free 账户花费：$0.00"
 
     billing_summary["last_check_local"] = _to_local(billing_summary["last_check"])
+    # 注意：time_spend_computed 由 OCI 以 UTC 返回（形如 2026-12-05T20:46:46+00:00），
+    # 因此这里要用 _to_local 转成本地时区展示，与 last_check 的处理方式一致。
+    billing_summary["spend_computed_local"] = _to_local(
+        billing_summary.get("spend_computed")
+    )
 
     # 调度任务状态
     scheduler_status = None

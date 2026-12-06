@@ -62,6 +62,15 @@ async def get_budgets(client: OCIClient = None, account_id: int = None,
                     else getattr(b, "forecast_spend", None)
                 ),
                 "time_created": b.time_created.isoformat() if b.time_created else None,
+                # ⚠️ 关键字段：OCI 侧「实际花费」的重算时刻。
+                #   actual_spend 并非实时值，OCI 按自己的节奏周期性重算
+                #   （官方说明通常每天数次）。实测曾出现该时间停留在
+                #   15 小时前的情况。面板上必须把它显示出来，否则用户会
+                #   误以为「当前花费 $0.00」是刚刚查询得到的实时结果。
+                "time_spend_computed": (
+                    b.time_spend_computed.isoformat()
+                    if getattr(b, "time_spend_computed", None) else None
+                ),
                 "reset_period": getattr(b, "reset_period", None),      # 重置周期
                 "target_type": getattr(b, "target_type", None),        # 目标类型
             })

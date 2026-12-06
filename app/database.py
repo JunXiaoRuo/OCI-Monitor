@@ -84,6 +84,7 @@ async def init_db():
                 amount REAL,
                 actual_spend REAL,
                 forecast_spend REAL,
+                time_spend_computed TEXT,
                 last_check TEXT
             )
         """)
@@ -118,6 +119,10 @@ async def init_db():
             "ALTER TABLE budgets ADD COLUMN account_id INTEGER",
             "ALTER TABLE budgets ADD COLUMN account_name TEXT",
             "ALTER TABLE status_history ADD COLUMN account_name TEXT",
+            # OCI 侧「实际花费」的重算时刻。
+            # actual_spend 不是实时值，OCI 会周期性重算，必须把重算时间
+            # 一并存下来并在界面展示，否则用户会误以为金额是实时的。
+            "ALTER TABLE budgets ADD COLUMN time_spend_computed TEXT",
         ]
         for sql in migrations:
             try:
@@ -260,19 +265,21 @@ async def save_budgets(budgets, account_id=None, account_name=None):
             await db.execute(
                 """INSERT INTO budgets
                    (id, account_id, account_name, display_name, amount,
-                    actual_spend, forecast_spend, last_check)
-                   VALUES (?,?,?,?,?,?,?,?)
+                    actual_spend, forecast_spend, time_spend_computed, last_check)
+                   VALUES (?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(id) DO UPDATE SET
-                       account_id     = excluded.account_id,
-                       account_name   = excluded.account_name,
-                       display_name   = excluded.display_name,
-                       amount         = excluded.amount,
-                       actual_spend   = excluded.actual_spend,
-                       forecast_spend = excluded.forecast_spend,
-                       last_check     = excluded.last_check""",
+                       account_id          = excluded.account_id,
+                       account_name        = excluded.account_name,
+                       display_name        = excluded.display_name,
+                       amount              = excluded.amount,
+                       actual_spend        = excluded.actual_spend,
+                       forecast_spend      = excluded.forecast_spend,
+                       time_spend_computed = excluded.time_spend_computed,
+                       last_check          = excluded.last_check""",
                 (
                     b["id"], account_id, account_name, b["display_name"],
-                    b["amount"], b.get("actual_spend"), b.get("forecast_spend"), now,
+                    b["amount"], b.get("actual_spend"), b.get("forecast_spend"),
+                    b.get("time_spend_computed"), now,
                 ),
             )
         await db.commit()

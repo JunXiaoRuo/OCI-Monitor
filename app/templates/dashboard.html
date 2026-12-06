@@ -426,7 +426,13 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
                 <div class="bill-hero">
                     <div class="bl">当前花费 CURRENT SPEND</div>
                     <div class="ba {% if billing_summary.total_spend > 0 %}charged{% else %}zero{% endif %}">${{ "%.2f"|format(billing_summary.total_spend) }}</div>
-                    {% if billing_summary.last_check_local %}<div class="bs">上次扫描 LAST SCAN: {{ billing_summary.last_check_local }}</div>{% endif %}
+                    {% if billing_summary.spend_computed_local %}
+                    {# 必须区分「数据重算时间」与「面板扫描时间」：
+                       OCI 的 actual_spend 不是实时值，会滞后数小时甚至更久，
+                       不标出来用户会误以为 $0.00 是刚刚查询到的实时结果。 #}
+                    <div class="bs" title="OCI 侧周期性重算，非实时">数据重算于 {{ billing_summary.spend_computed_local }}（OCI 侧）</div>
+                    {% endif %}
+                    {% if billing_summary.last_check_local %}<div class="bs">面板扫描 PANEL SCAN: {{ billing_summary.last_check_local }}</div>{% endif %}
                 </div>
                 {% if billing_summary.note %}<div style="text-align:center;font-size:13px;color:var(--text3);margin-bottom:12px;">{{ billing_summary.note }}</div>{% endif %}
                 {% for b in budgets %}
@@ -451,13 +457,18 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
                         </div>
                     </div>
                     {% endif %}
-                    {# 预测花费：仅当有意义（大于当前花费）时展示 #}
-                    {% if b.forecast_spend and b.forecast_spend > (b.actual_spend or 0) %}
-                    <div style="margin-top:8px;font-size:11px;color:var(--text3);">
-                        预测本月 FORECAST：${{ "%.2f"|format(b.forecast_spend) }}
-                        {% if b.amount and b.forecast_spend > b.amount %}<span style="color:var(--red,#ff5566);">⚠️ 将超预算</span>{% endif %}
+                    {# 预测花费：常驻显示，即使为 $0.00 也要展示。
+                       之前只在「预测值 > 实际花费」时才显示，导致 Always Free
+                       账户上这一行永远消失，让人误以为面板没有预测功能。
+                       这里始终展示，并明确标注它是预测而非实际。 #}
+                    <div style="margin-top:8px;font-size:11px;color:var(--text3);display:flex;justify-content:space-between;gap:8px;">
+                        <span>预测本月 FORECAST: ${{ "%.2f"|format(b.forecast_spend or 0) }}</span>
+                        {% if b.amount and (b.forecast_spend or 0) > b.amount %}
+                        <span style="color:var(--red,#ff5566);">⚠️ 将超预算</span>
+                        {% elif not b.forecast_spend %}
+                        <span style="opacity:.6;">无足够数据推算</span>
+                        {% endif %}
                     </div>
-                    {% endif %}
                     {% if b.budget_type %}<div style="margin-top:6px;font-size:10px;color:var(--text3);opacity:.7;">周期 PERIOD：{{ b.budget_type }}</div>{% endif %}
                 </div>{% endfor %}
             </div>
