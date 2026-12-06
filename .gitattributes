@@ -1,0 +1,22 @@
+# 统一换行符为 LF，避免 Windows 上开发时提交的 CRLF 影响 Linux 容器运行
+# （CRLF 会导致容器内 Python 脚本出现 ^M 或 shebang 失效）
+
+* text=auto eol=lf
+
+# 明确指定需要 LF 的文件类型
+*.py      text eol=lf
+*.html    text eol=lf
+*.yml     text eol=lf
+*.yaml    text eol=lf
+*.md      text eol=lf
+*.txt     text eol=lf
+*.sh      text eol=lf
+Dockerfile text eol=lf
+.gitignore text eol=lf
+
+# 二进制文件不做换行转换
+*.pem     binary
+*.png     binary
+*.jpg     binary
+*.ico     binary
+*.db      binary
