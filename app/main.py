@@ -497,7 +497,6 @@ async def dashboard(request: Request):
         interval_map = {
             "instance_check": settings.MONITOR_INTERVAL,
             "billing_check": settings.BILLING_CHECK_INTERVAL,
-            "traffic_check": settings.MONITOR_INTERVAL,
         }
 
         # 磁盘容量检查与实例监控同步执行（同一间隔、同一时刻），
@@ -803,13 +802,8 @@ async def api_update_settings(request: Request):
         _set("MONITOR_INTERVAL", "MONITOR_INTERVAL", val, f"资源监控间隔：{val} 秒")
         if scheduler:
             scheduler.reschedule_job("instance_check", trigger="interval", seconds=val)
-            # 流量检查与实例监控同频，改间隔时两个任务必须一起改，
-            # 否则页面上显示的「每 X 秒」与实际执行频率会不一致。
-            try:
-                scheduler.reschedule_job("traffic_check", trigger="interval", seconds=val)
-            except Exception:
-                # 任务尚未注册（极早期请求）时忽略即可
-                pass
+            # 注：磁盘容量与流量检查已并入 instance_check 同频执行，
+            # 不需要（也不能）单独 reschedule。改动上面这一行即可同时生效。
 
     if "status_check_interval" in data:
         val = max(30, int(data["status_check_interval"]))

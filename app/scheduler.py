@@ -251,8 +251,10 @@ async def _check_instances_for_client(client, account_id=None, account_name=None
 async def run_instance_check():
     """遍历所有账号执行实例检查。
 
-    磁盘容量检查也与本任务合并执行（同一间隔），因此不再单独注册任务。
-    磁盘容量与 OCI 账号无关，属于本机文件系统，故在账号循环之前先执行一次。
+    磁盘容量检查与流量检查都与本任务合并执行（同一间隔），
+    因此不再单独注册任务，页面的「定时任务」卡片上也不会多出条目。
+    两者都与 OCI 账号无关（前者读本机文件系统，后者读本机 vnStat），
+    故在账号循环之前先各执行一次。
     """
     logger.info("开始执行实例检查…")
 
@@ -263,6 +265,14 @@ async def run_instance_check():
         _last_run_times["disk_check"] = datetime.now(timezone.utc).isoformat()
     except Exception as e:
         logger.error(f"磁盘容量检查失败：{e}", exc_info=True)
+
+    # ---- 流量检查（读本机 vnStat 数据库，与账号无关）----
+    # 说明：该检查不调用 OCI API，开销极小，与实例监控同频执行。
+    # 告警推送仍受「通知静默 → 流量额度」的时长约束，不会因频率提高而刷屏。
+    try:
+        await _check_traffic_impl()
+    except Exception as e:
+        logger.error(f"流量检查失败：{e}", exc_info=True)
 
     try:
         accounts = await db.get_accounts()
@@ -506,21 +516,17 @@ async def run_billing_check():
         _last_run_times["billing_check"] = datetime.now(timezone.utc).isoformat()
 
 
-async def run_traffic_check():
-    """读取 vnStat 本月流量，超阈值则推送告警。
+async def _check_traffic_impl():
+    """流量检查的实际逻辑。
 
-    说明：
-      · 该任务不调用 OCI API，只读本机 SQLite，开销极小
-      · 与账单检查同频执行（默认 1 小时），因为流量判断本身不需要更频繁
-      · 原先由宿主机 cron 上的 traffic-alert.sh 发邮件实现，
-        现在统一到面板，邮件脚本已移除，避免两套通知重复
+    与磁盘容量检查一样，被 run_instance_check 调用，
+    不再单独注册定时任务，避免在页面上多出一个「流量监控」条目。
     """
     try:
         stats = await asyncio.to_thread(get_traffic_stats)
 
         if not stats.get("available"):
             logger.warning(f"流量检查跳过：{stats.get('reason')}")
-            _last_run_times["traffic_check"] = datetime.now(timezone.utc).isoformat()
             return
 
         logger.info(
@@ -551,6 +557,15 @@ async def run_traffic_check():
         _last_run_times["traffic_check"] = datetime.now(timezone.utc).isoformat()
 
 
+async def run_traffic_check():
+    """手动触发一次流量检查（供 /api/check/traffic 调用）。
+
+    定时执行已并入 run_instance_check，本函数仅供面板手动按钮使用，
+    因此不再注册到调度器。
+    """
+    await _check_traffic_impl()
+
+
 # ======================================================================
 # 调度器装配
 # ======================================================================
@@ -561,10 +576,13 @@ def setup_scheduler(app):
     但检查间隔不同（前者 300 秒、后者 60 秒）。两个任务同时存在会让
     实例检查实际以 60 秒的频率执行，白白增加 OCI API 调用量。
 
-    当前实际注册的任务：
-      instance_check  实例指标 + 资源阈值 + 磁盘容量 + 免费套餐
+    当前实际注册的定时任务只有两个：
+      instance_check  实例指标 + 资源阈值 + 磁盘容量 + 流量额度 + 免费套餐
       billing_check   花费与预算
-      traffic_check   本月流量额度（读 vnStat，不调用 OCI API）
+
+    磁盘容量与流量检查都不调用 OCI API（分别读本机文件系统和 vnStat），
+    因此并入 instance_check 同频执行，不再单独注册，
+    既省去一个任务条目，也避免同一时刻重复触发。
     """
     from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
@@ -580,21 +598,8 @@ def setup_scheduler(app):
         replace_existing=True,
     )
 
-    # 磁盘容量检查已并入 run_instance_check 同频执行，无需单独注册任务。
-    # 若单独注册会与实例监控在同一时刻重复触发，造成日志与告警重复。
-
-    # 流量检查（读本机 vnStat，不调用 OCI API，开销极小）
-    # 与「实例资源监控」同频（默认 5 分钟），这样流量卡片上的
-    # 「更新于」与实例卡片的刷新节奏一致，测速时也能较快看到变化。
-    # 注意：告警推送仍受 6/12 小时冷却约束，提高检查频率不会导致刷屏。
-    scheduler.add_job(
-        run_traffic_check,
-        "interval",
-        seconds=settings.MONITOR_INTERVAL,
-        id="traffic_check",
-        name="流量监控",
-        replace_existing=True,
-    )
+    # 磁盘容量检查与流量检查都已并入 run_instance_check 同频执行，
+    # 不再单独注册任务，避免页面上多出条目、也避免同一时刻重复触发。
 
     # 账单检查
     scheduler.add_job(
