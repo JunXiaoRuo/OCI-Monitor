@@ -429,7 +429,7 @@ vnstat -i enp0s6 --oneline     # 单行汇总
 面板显示「流量数据不可用」并给出原因，**不会导致容器启动失败**。
 
 > 说明：早期版本通过宿主机 `/root/traffic-alert.sh` + cron 发邮件告警，
-> 现已移除，统一由面板的 `traffic_check` 任务走 Webhook，
+> 现已移除，统一由面板的流量检查（并入 `instance_check` 同频执行）走 Webhook，
 > 避免两套通知重复打扰。旧脚本与邮件配置保留为 `.disabled` 以便回滚。
 
 ### 实例监控插件

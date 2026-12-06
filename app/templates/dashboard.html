@@ -379,7 +379,7 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
             今日出站 {{ traffic.day_h }} ·
             按当前速率预估整月底 <span style="color:{% if traffic.forecast_over %}var(--red){% else %}var(--text3){% endif %};">{{ "%.3f"|format(traffic.forecast_tb) }} TB</span>
             {% if traffic.forecast_over %} ⚠️ 将超额{% endif %}
-            <br>数据来源：本机 vnStat（自然月统计，仅出站计费；入站永久免费），随「流量监控」同频刷新
+            <br>数据来源：本机 vnStat（自然月统计，仅出站计费；入站永久免费），随「实例资源监控」同频刷新
             {% if traffic.updated_local %} · 更新于 {{ traffic.updated_local }}{% endif %}
             {% if traffic.stale %}<br><span style="color:var(--gold);">⚠️ {{ traffic.stale_note }}</span>{% endif %}
         </div>{% endif %}
