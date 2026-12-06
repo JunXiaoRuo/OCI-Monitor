@@ -25,8 +25,10 @@ oci_computeagent 命名空间下实际只有以下 10 个指标，名称必须�
   DiskBytesWritten       磁盘写入字节
   DiskIopsRead           磁盘读取 IOPS
   DiskIopsWritten        磁盘写入 IOPS
-特别注意：OCI 不提供「磁盘使用率百分比」指标（DiskUtilization 并不存在），
-因此本模块以 DiskIopsWritten（写 IOPS）代替，仅用于反映磁盘活动强度。
+
+本模块实际只使用 CpuUtilization、MemoryUtilization 与 NetworksBytes*。
+OCI 不提供「磁盘已用容量 / 总容量」这类指标，磁盘容量改由服务自身
+读取文件系统统计得到（见 scheduler 中的 _read_disk_percent）。
 """
 
 import logging
@@ -140,7 +142,6 @@ async def get_instance_metrics(compartment_id: str, instance_id: str,
         {
             "cpu_utilization":    CPU 使用率(%),
             "memory_utilization": 内存使用率(%),
-            "disk_iops":          磁盘写入 IOPS（OCI 无磁盘使用率指标，此项是 IOPS 不是百分比），
             "network_bytes_in":   网络累计入站字节,
             "network_bytes_out":  网络累计出站字节,
         }
@@ -152,14 +153,12 @@ async def get_instance_metrics(compartment_id: str, instance_id: str,
     now = datetime.now(timezone.utc)
     start = now - timedelta(hours=1)
 
-    # 键名说明：
-    #   disk_iops 沿用旧字段位置，但含义是磁盘写入 IOPS，不是使用率百分比。
-    #   旧版本曾把它当作百分比与 85% 阈值比较，导致出现「Disk at 187525.7%」这类误报，
-    #   现已改名并明确不参与百分比阈值告警。
+    # 说明：这里只采集 CPU 与内存使用率，以及网络累计字节。
+    # 磁盘不再采集 IOPS —— 该数值对用户无实际意义，且 OCI 也不提供容量类指标。
+    # 磁盘容量由服务自身读取文件系统统计得到（见 scheduler._read_disk_percent）。
     metrics: Dict[str, Any] = {
         "cpu_utilization": None,      # CPU 使用率（百分比）
         "memory_utilization": None,   # 内存使用率（百分比）
-        "disk_iops": None,            # 磁盘写入 IOPS（不是百分比，不参与阈值告警）
         "network_bytes_in": None,     # 网络累计入站字节（自实例启动累计，非区间增量）
         "network_bytes_out": None,    # 网络累计出站字节（自实例启动累计，非区间增量）
     }
@@ -240,17 +239,10 @@ async def get_instance_metrics(compartment_id: str, instance_id: str,
         logger.debug(f"内存指标查询失败：{type(e).__name__}: {str(e)[:120]}")
 
     # ---- 磁盘写入 IOPS ----
-    # 说明：OCI 的 oci_computeagent 命名空间并不提供「磁盘使用率」这类百分比指标
-    # （DiskUtilization / DiskUsed / FilesystemUtilization 均查询不到数据），
-    # 因此这里改用真实存在的 DiskIopsWritten，反映磁盘写入活动强度。
-    try:
-        val = _last_point(_query(
-            f'DiskIopsWritten[5m]{{resourceId = "{instance_id}"}}.mean()'
-        ))
-        if val is not None:
-            metrics["disk_iops"] = round(val, 1)
-    except Exception as e:
-        logger.debug(f"磁盘 IOPS 指标查询失败：{type(e).__name__}: {str(e)[:120]}")
+    # 注：磁盘不再采集。OCI 的 oci_computeagent 只提供 DiskIopsRead/Written、
+    # DiskBytesRead/Written 这类 IO 性能数据，没有容量占用率；
+    # 而 IOPS 数值对用户没有实际参考价值，已从面板移除。
+    # 磁盘容量改由服务自身读取文件系统统计（见 scheduler._read_disk_percent）。
 
     # ---- 网络入站字节（累计值）----
     try:

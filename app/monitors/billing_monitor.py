@@ -41,16 +41,29 @@ async def get_budgets(client: OCIClient = None, account_id: int = None,
         response = client.budget.list_budgets(compartment_id=tenancy)
 
         for b in response.data:
+            # ⚠️ 字段名注意：OCI SDK 的 BudgetSummary 实际字段为
+            #     processing_period_type（不是 budget_type）
+            #     forecasted_spend（不是 forecast_spend，多一个 ed）
+            #   旧版代码直接访问 b.budget_type 会抛 AttributeError，
+            #   导致整个预算列表获取失败、费用告警完全失效。
+            #   这里统一用 getattr 做兜底，兼容不同 SDK 版本。
             budgets.append({
                 "id": b.id,
                 "display_name": b.display_name,          # 预算名称
                 "amount": b.amount,                      # 预算金额
-                "budget_type": b.budget_type,            # 预算类型（月度/年度等）
+                # 预算周期类型：MONTH / YEAR 等
+                "budget_type": getattr(b, "processing_period_type", None),
                 "lifecycle_state": b.lifecycle_state,    # 生命周期状态
                 "actual_spend": getattr(b, "actual_spend", None),      # 实际花费
-                "forecast_spend": getattr(b, "forecast_spend", None),  # 预测花费
+                # 预测花费：优先 forecasted_spend，回退旧名 forecast_spend
+                "forecast_spend": (
+                    getattr(b, "forecasted_spend", None)
+                    if getattr(b, "forecasted_spend", None) is not None
+                    else getattr(b, "forecast_spend", None)
+                ),
                 "time_created": b.time_created.isoformat() if b.time_created else None,
                 "reset_period": getattr(b, "reset_period", None),      # 重置周期
+                "target_type": getattr(b, "target_type", None),        # 目标类型
             })
 
     except Exception as e:

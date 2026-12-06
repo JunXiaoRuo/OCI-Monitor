@@ -322,7 +322,7 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
             <div class="disk-fill {% if disk.percent >= 90 %}crit{% elif disk.percent >= 80 %}warn{% endif %}"
                  style="width: {{ disk.percent if disk.percent <= 100 else 100 }}%"></div>
         </div>
-        <div class="disk-note">数据来源：容器内文件系统统计（OCI Monitoring 仅提供磁盘 IO 指标，无容量数据）</div>
+        <div class="disk-note">数据来源：本机文件系统统计，随「实例资源监控」同频刷新</div>
     </div>
 
     <div class="grid">
@@ -336,11 +336,10 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
                     {{ inst.name }}{% if inst.account_name %}<span class="acct">{{ inst.account_name }}</span>{% endif %}
                 </div><div class="inst-m">{{ inst.shape }} · {{ inst.compartment }} · {{ inst.region }}</div>
                 {% set m = inst.metrics or {} %}
-                {% if inst.status == 'RUNNING' and (m.cpu_utilization is not none or m.memory_utilization is not none or m.disk_iops is not none) %}
+                {% if inst.status == 'RUNNING' and (m.cpu_utilization is not none or m.memory_utilization is not none) %}
                 <div class="inst-x">
                     {% if m.cpu_utilization is not none %}<span class="mx" title="CPU 使用率">CPU <b>{{ m.cpu_utilization }}%</b></span>{% endif %}
                     {% if m.memory_utilization is not none %}<span class="mx" title="内存使用率">内存 <b>{{ m.memory_utilization }}%</b></span>{% endif %}
-                    {% if m.disk_iops is not none %}<span class="mx" title="磁盘写入 IOPS（非使用率）">磁盘 <b>{{ m.disk_iops }}</b> IOPS</span>{% endif %}
                     {% if inst.net_in_h != '-' %}<span class="mx" title="累计入站字节">↓ <b>{{ inst.net_in_h }}</b></span>{% endif %}
                     {% if inst.net_out_h != '-' %}<span class="mx" title="累计出站字节">↑ <b>{{ inst.net_out_h }}</b></span>{% endif %}
                     {% if inst.last_check_local %}<span class="mx" title="指标采集时间">更新于 <b>{{ inst.last_check_local }}</b></span>{% endif %}
@@ -455,7 +454,7 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
                     <div style="font-family:'Orbitron',monospace;font-weight:700;font-size:12px;margin-bottom:12px;letter-spacing:2px;">🚨 告警阈值 THRESHOLDS (%)</div>
                     <div class="field"><label>CPU</label><input type="number" id="s-cpu" min="1" max="100"></div>
                     <div class="field"><label>内存 MEMORY</label><input type="number" id="s-mem" min="1" max="100"></div>
-                    <div class="field"><label>磁盘 IOPS 阈值（OCI 无磁盘使用率指标，此项暂不生效）</label><input type="number" id="s-disk" min="1" max="1000000"></div>
+                    <div class="field"><label>磁盘 DISK</label><input type="number" id="s-disk" min="1" max="100"></div>
                 </div>
             </div>
             <div style="margin-top:16px;">

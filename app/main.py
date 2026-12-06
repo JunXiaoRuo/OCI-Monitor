@@ -379,19 +379,29 @@ async def dashboard(request: Request):
         # 各任务对应的刷新间隔（秒），用于页面上直观展示
         interval_map = {
             "instance_check": settings.MONITOR_INTERVAL,
-            "disk_check": settings.MONITOR_INTERVAL,
             "billing_check": settings.BILLING_CHECK_INTERVAL,
         }
-        scheduler_status = [
-            {
+
+        # 磁盘容量检查与实例监控同步执行（同一间隔、同一时刻），
+        # 不在页面上单独列出，其最近运行时间并入「实例资源监控」展示。
+        hidden_jobs = {"disk_check"}
+        disk_last = last_runs.get("disk_check")
+
+        scheduler_status = []
+        for j in scheduler.get_jobs():
+            if j.id in hidden_jobs:
+                continue
+            last_run = last_runs.get(j.id)
+            # 实例监控顺带展示磁盘检查结果，说明二者同频执行
+            if j.id == "instance_check" and disk_last:
+                last_run = max(filter(None, [last_run, disk_last])) if last_run else disk_last
+            scheduler_status.append({
                 "id": j.id,
                 "name": j.name,
                 "next_run": _to_local(j.next_run_time) if j.next_run_time else None,
-                "last_run": _to_local(last_runs.get(j.id)),
+                "last_run": _to_local(last_run),
                 "interval": interval_map.get(j.id),
-            }
-            for j in scheduler.get_jobs()
-        ]
+            })
 
     oci_ready = await _is_oci_ready()
 

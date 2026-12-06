@@ -154,8 +154,20 @@ async def _check_instances_for_client(client, account_id=None, account_name=None
 
 
 async def run_instance_check():
-    """遍历所有账号执行实例检查。"""
+    """遍历所有账号执行实例检查。
+
+    磁盘容量检查也与本任务合并执行（同一间隔），因此不再单独注册任务。
+    磁盘容量与 OCI 账号无关，属于本机文件系统，故在账号循环之前先执行一次。
+    """
     logger.info("开始执行实例检查…")
+
+    # ---- 磁盘容量检查（本机文件系统，与账号无关）----
+    try:
+        await _check_disk_capacity_impl()
+        from datetime import datetime, timezone
+        _last_run_times["disk_check"] = datetime.now(timezone.utc).isoformat()
+    except Exception as e:
+        logger.error(f"磁盘容量检查失败：{e}", exc_info=True)
 
     try:
         accounts = await db.get_accounts()
@@ -233,10 +245,10 @@ def _read_disk_percent(path: str = None) -> float:
 
 
 async def check_disk_capacity():
-    """检查磁盘容量，超过阈值时告警。
+    """独立执行磁盘容量检查（保留供手动调用）。
 
-    与 CPU / 内存告警一样做去重：同一使用率区间只告警一次，
-    避免每轮检查都推送。
+    注意：定时调度中已并入 run_instance_check 同频执行，
+    此函数仅用于需要单独触发的场景。
     """
     from datetime import datetime, timezone
 
@@ -397,15 +409,8 @@ def setup_scheduler(app):
         replace_existing=True,
     )
 
-    # 磁盘容量检查：与实例监控同频，读取文件系统统计
-    scheduler.add_job(
-        check_disk_capacity,
-        "interval",
-        seconds=settings.MONITOR_INTERVAL,
-        id="disk_check",
-        name="磁盘容量检查",
-        replace_existing=True,
-    )
+    # 磁盘容量检查已并入 run_instance_check 同频执行，无需单独注册任务。
+    # 若单独注册会与实例监控在同一时刻重复触发，造成日志与告警重复。
 
     # 账单检查
     scheduler.add_job(
