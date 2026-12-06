@@ -296,6 +296,7 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
                     {% if m.disk_iops is not none %}<span class="mx" title="磁盘写入 IOPS（非使用率）">磁盘 <b>{{ m.disk_iops }}</b> IOPS</span>{% endif %}
                     {% if inst.net_in_h != '-' %}<span class="mx" title="累计入站字节">↓ <b>{{ inst.net_in_h }}</b></span>{% endif %}
                     {% if inst.net_out_h != '-' %}<span class="mx" title="累计出站字节">↑ <b>{{ inst.net_out_h }}</b></span>{% endif %}
+                    {% if inst.last_check %}<span class="mx" title="指标采集时间（UTC）">更新于 <b>{{ inst.last_check[:19] }}</b></span>{% endif %}
                 </div>
                 {% endif %}
                 </div>
@@ -345,8 +346,16 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
     <div class="card" style="--ca:rgba(0,240,255,.2);margin-bottom:80px;">
         <div class="card-h"><span class="t">⏱️ 定时任务 SCHEDULER</span><span class="tag on">运行中 RUNNING</span></div>
         <div class="card-b">{% for job in scheduler_status %}
-            <div class="inst"><div><div class="inst-n">{{ job.name }}</div><div class="inst-m" style="font-family:'Orbitron',monospace;letter-spacing:.5px;">{{ job.id }}</div></div>
-            <div style="font-size:13px;color:var(--text3);font-family:'Orbitron',monospace;">下次运行 NEXT: {{ job.next_run[:19] if job.next_run else 'N/A' }}</div></div>
+                <div class="inst"><div style="flex:1;min-width:0;">
+                    <div class="inst-n">{{ job.name }}
+                        {% if job.interval %}<span class="acct">每 {{ job.interval }} 秒</span>{% endif %}
+                    </div>
+                    <div class="inst-m" style="font-family:'Orbitron',monospace;letter-spacing:.5px;">{{ job.id }}</div>
+                    <div class="inst-x">
+                        <span class="mx" title="上次执行完成时间（UTC）">上次 LAST: <b>{{ job.last_run[:19] if job.last_run else '尚未运行' }}</b></span>
+                        <span class="mx" title="下次计划执行时间">下次 NEXT: <b>{{ job.next_run[:19] if job.next_run else 'N/A' }}</b></span>
+                    </div>
+                </div></div>
         {% endfor %}</div>
     </div>{% endif %}
 </div>

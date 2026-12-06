@@ -43,6 +43,14 @@ _previous_instance_states: Dict[str, str] = {}
 # 已发送过告警的键集合，用于去重
 _alerted_keys: set = set()
 
+# 各任务上次执行完成时间，供面板展示
+_last_run_times: Dict[str, str] = {}
+
+
+def get_last_run_times() -> Dict[str, str]:
+    """返回各任务上次执行完成时间（ISO 字符串）。"""
+    return dict(_last_run_times)
+
 
 def _alert_key(alert_type: str, title: str) -> str:
     """拼装告警去重键。"""
@@ -171,6 +179,9 @@ async def run_instance_check():
 
     except Exception as e:
         logger.error(f"实例检查整体失败：{e}", exc_info=True)
+    finally:
+        from datetime import datetime, timezone
+        _last_run_times["instance_check"] = datetime.now(timezone.utc).isoformat()
 
 
 # ======================================================================
@@ -234,6 +245,9 @@ async def run_billing_check():
 
     except Exception as e:
         logger.error(f"账单检查整体失败：{e}", exc_info=True)
+    finally:
+        from datetime import datetime, timezone
+        _last_run_times["billing_check"] = datetime.now(timezone.utc).isoformat()
 
 
 # ======================================================================

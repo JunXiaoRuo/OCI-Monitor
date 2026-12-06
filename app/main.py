@@ -116,6 +116,22 @@ def _get_current_user(request: Request) -> Optional[str]:
     return verify_session_token(token)
 
 
+async def _effective_region() -> str:
+    """返回实际生效的区域。
+
+    优先取数据库中已配置账号的 region；没有账号时回退到环境变量。
+    避免面板显示环境变量默认值（如 ap-tokyo-1）而与实际不符。
+    """
+    try:
+        accounts = await db.get_accounts()
+        for acc in accounts:
+            if acc.get("is_active") and acc.get("region"):
+                return acc["region"]
+    except Exception:
+        pass
+    return settings.OCI_REGION
+
+
 def _fmt_bytes(value) -> str:
     """把字节数格式化为人类可读字符串，取不到值返回 "-"。"""
     try:
@@ -257,11 +273,21 @@ async def dashboard(request: Request):
     # 调度任务状态
     scheduler_status = None
     if scheduler:
+        from app.scheduler import get_last_run_times
+
+        last_runs = get_last_run_times()
+        # 各任务对应的刷新间隔（秒），用于页面上直观展示
+        interval_map = {
+            "instance_check": settings.MONITOR_INTERVAL,
+            "billing_check": settings.BILLING_CHECK_INTERVAL,
+        }
         scheduler_status = [
             {
                 "id": j.id,
                 "name": j.name,
                 "next_run": str(j.next_run_time) if j.next_run_time else None,
+                "last_run": last_runs.get(j.id),
+                "interval": interval_map.get(j.id),
             }
             for j in scheduler.get_jobs()
         ]
@@ -454,7 +480,7 @@ async def api_config():
 
     return {
         "oci_configured": oci_ready,
-        "oci_region": settings.OCI_REGION,
+        "oci_region": await _effective_region(),
         "webhook_configured": bool(settings.WEBHOOK_URL),
         "webhook_url": settings.WEBHOOK_URL,
         "webhook_type": settings.WEBHOOK_TYPE,
