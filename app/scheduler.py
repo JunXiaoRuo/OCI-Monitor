@@ -19,6 +19,7 @@ import logging
 from typing import Dict
 
 from app import database as db
+from app.config import settings
 from app.monitors.billing_monitor import check_any_charge, check_budget_alerts, get_budgets
 from app.monitors.freetier_monitor import check_free_tier_compliance
 from app.monitors.instance_monitor import (
@@ -185,6 +186,126 @@ async def run_instance_check():
 
 
 # ======================================================================
+# 磁盘容量检查
+# ======================================================================
+def _fmt_bytes(value) -> str:
+    """把字节数格式化为人类可读字符串。
+
+    这里保留一份本地实现，避免与 main.py 形成循环导入。
+    """
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return "-"
+    if n < 0:
+        return "-"
+    units = ("B", "KB", "MB", "GB", "TB", "PB")
+    idx = 0
+    while n >= 1024 and idx < len(units) - 1:
+        n /= 1024.0
+        idx += 1
+    return f"{n:.1f} {units[idx]}" if idx > 0 else f"{int(n)} {units[idx]}"
+
+
+def _read_disk_percent(path: str = None) -> float:
+    """读取指定路径所在分区的使用率百分比。
+
+    OCI Monitoring 不提供「已用容量 / 总容量」这类指标，只提供磁盘 IO 性能，
+    因此容量由本服务直接读取文件系统统计得到。
+    默认路径 /app/data 挂载自宿主机根分区，读到的即宿主机根分区容量。
+    """
+    import os as _os
+
+    target = path or _os.getenv("DISK_CHECK_PATH", "/app/data")
+    if not _os.path.isdir(target):
+        target = "/"
+
+    try:
+        st = _os.statvfs(target)
+        total = st.f_blocks * st.f_frsize
+        if not total:
+            return 0.0
+        used = total - (st.f_bfree * st.f_frsize)
+        return round(used / total * 100, 1)
+    except Exception as e:
+        logger.warning(f"读取磁盘容量失败：{e}")
+        return 0.0
+
+
+async def check_disk_capacity():
+    """检查磁盘容量，超过阈值时告警。
+
+    与 CPU / 内存告警一样做去重：同一使用率区间只告警一次，
+    避免每轮检查都推送。
+    """
+    from datetime import datetime, timezone
+
+    try:
+        await _check_disk_capacity_impl()
+    except Exception as e:
+        logger.error(f"磁盘容量检查失败：{e}", exc_info=True)
+    finally:
+        _last_run_times["disk_check"] = datetime.now(timezone.utc).isoformat()
+
+
+async def _check_disk_capacity_impl():
+    """磁盘容量检查的实际逻辑（由 check_disk_capacity 包裹）。"""
+    percent = _read_disk_percent()
+    threshold = settings.ALERT_DISK_THRESHOLD
+
+    logger.info(
+        f"磁盘容量：已用 {percent}%（阈值 {threshold}%）")
+
+    if percent < threshold:
+        # 回落到阈值以下时清除去重标记，便于下次再次超限时能正常告警
+        _alerted_keys.discard("disk:capacity")
+        return
+
+    key = "disk:capacity"
+    if key in _alerted_keys:
+        return
+    _alerted_keys.add(key)
+
+    # 取详细容量数据用于告警内容
+    import os as _os
+    target = _os.getenv("DISK_CHECK_PATH", "/app/data")
+    if not _os.path.isdir(target):
+        target = "/"
+    try:
+        st = _os.statvfs(target)
+        total = st.f_blocks * st.f_frsize
+        free = st.f_bavail * st.f_frsize
+        used = total - (st.f_bfree * st.f_frsize)
+        total_h = _fmt_bytes(total)
+        used_h = _fmt_bytes(used)
+        free_h = _fmt_bytes(free)
+    except Exception:
+        total_h = used_h = free_h = "?"
+
+    severity = "critical" if percent >= 95 else "warning"
+    content = (
+        f"磁盘使用率 {percent}%（阈值 {threshold}%）\n"
+        f"总量 {total_h} / 已用 {used_h} / 可用 {free_h}\n"
+        f"挂载点 {target}"
+    )
+
+    await db.save_alert(
+        "resource", "磁盘容量告警", content, severity,
+        {"percent": percent, "threshold": threshold, "path": target})
+
+    await send_webhook(
+        f"💾 磁盘容量告警：{percent}%",
+        f"**磁盘使用率**：{percent}%（阈值 {threshold}%）\n"
+        f"**总量**：{total_h}\n"
+        f"**已用**：{used_h}\n"
+        f"**可用**：{free_h}\n"
+        f"**挂载点**：{target}\n\n"
+        f"建议清理日志或扩容，避免写满后服务异常。",
+        {"percent": percent, "threshold": threshold},
+    )
+
+
+# ======================================================================
 # 账单检查
 # ======================================================================
 async def _check_billing_for_client(client, account_id=None, account_name=None):
@@ -264,8 +385,6 @@ def setup_scheduler(app):
     """
     from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-    from app.config import settings
-
     scheduler = AsyncIOScheduler()
 
     # 完整检查：实例列表 + 指标 + 阈值 + 免费套餐
@@ -275,6 +394,16 @@ def setup_scheduler(app):
         seconds=settings.MONITOR_INTERVAL,
         id="instance_check",
         name="实例资源监控",
+        replace_existing=True,
+    )
+
+    # 磁盘容量检查：与实例监控同频，读取文件系统统计
+    scheduler.add_job(
+        check_disk_capacity,
+        "interval",
+        seconds=settings.MONITOR_INTERVAL,
+        id="disk_check",
+        name="磁盘容量检查",
         replace_existing=True,
     )
 

@@ -17,8 +17,9 @@ import json
 import logging
 import os
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -149,6 +150,91 @@ def _fmt_bytes(value) -> str:
 
 
 # ======================================================================
+# 时区与时间格式化
+# ======================================================================
+# 面板统一按此时区展示时间；数据库内仍存 UTC，避免夏令时与迁移问题
+_DISPLAY_TZ_NAME = os.getenv("DISPLAY_TZ", "Asia/Shanghai")
+
+try:
+    from zoneinfo import ZoneInfo as _ZoneInfo
+    _DISPLAY_TZ = _ZoneInfo(_DISPLAY_TZ_NAME)
+except Exception:
+    # 容器内缺 tzdata 时回退到固定 +8 偏移
+    from datetime import timedelta as _timedelta
+    from datetime import timezone as _timezone_
+    _DISPLAY_TZ = _timezone_(_timedelta(hours=8))
+
+
+def _to_local(value) -> Optional[str]:
+    """把数据库中的 UTC 时间字符串转换为本地时间字符串。
+
+    接受 ISO 8601 字符串（可带 Z 或 +00:00）或 datetime 对象。
+    转换失败时原样返回，避免因格式异常导致页面空白。
+    """
+    if not value:
+        return None
+
+    # datetime 对象直接处理
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        text = str(value).strip().replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(text)
+        except (ValueError, TypeError):
+            return str(value)
+
+    # 无时区信息的一律按 UTC 处理
+    if dt.tzinfo is None:
+        from datetime import timezone as _tz
+        dt = dt.replace(tzinfo=_tz.utc)
+
+    return dt.astimezone(_DISPLAY_TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _disk_usage() -> Dict[str, object]:
+    """读取根分区磁盘容量。
+
+    OCI Monitoring 不提供「已用容量 / 总容量」这类数据，只有 IO 性能指标，
+    因此这里直接读容器内的文件系统统计。由于 /app/data 与 /app/config
+    均挂载自宿主机根分区 /dev/sda1，容器内读到的就是宿主机根分区容量。
+
+    返回:
+        {"total": 总字节, "used": 已用字节, "free": 可用字节,
+         "percent": 使用率数值, "total_h": 可读字符串, ...}
+    """
+    path = os.getenv("DISK_CHECK_PATH", "/app/data")
+    if not os.path.isdir(path):
+        path = "/"
+
+    try:
+        st = os.statvfs(path)
+        total = st.f_blocks * st.f_frsize
+        free = st.f_bavail * st.f_frsize
+        used = total - (st.f_bfree * st.f_frsize)
+
+        percent = round(used / total * 100, 1) if total else 0.0
+
+        return {
+            "path": path,
+            "total": total,
+            "used": used,
+            "free": free,
+            "percent": percent,
+            "total_h": _fmt_bytes(total),
+            "used_h": _fmt_bytes(used),
+            "free_h": _fmt_bytes(free),
+        }
+    except Exception as e:
+        logger.warning(f"读取磁盘容量失败：{e}")
+        return {
+            "path": path,
+            "total": 0, "used": 0, "free": 0, "percent": 0.0,
+            "total_h": "-", "used_h": "-", "free_h": "-",
+        }
+
+
+# ======================================================================
 # 认证中间件
 # ======================================================================
 @app.middleware("http")
@@ -248,12 +334,24 @@ async def dashboard(request: Request):
         # 预先算好人类可读的字节单位，避免在模板里做复杂运算
         row["net_in_h"] = _fmt_bytes(row["metrics"].get("network_bytes_in"))
         row["net_out_h"] = _fmt_bytes(row["metrics"].get("network_bytes_out"))
+        # 采集时间转成本地时区展示
+        row["last_check_local"] = _to_local(row.get("last_check"))
         instances.append(row)
 
     alerts = await db.get_recent_alerts(30)
+    # 告警时间同样转为本地时区
+    for a in alerts:
+        a["created_at_local"] = _to_local(a.get("created_at"))
+
     budgets = await db.get_budgets()
     accounts = await db.get_accounts()
+
     status_history = await db.get_status_history(20)
+    for h in status_history:
+        h["created_at_local"] = _to_local(h.get("created_at"))
+
+    # 磁盘容量（OCI 不提供，直接读文件系统）
+    disk = _disk_usage()
 
     # 汇总账单信息
     billing_summary = {
@@ -270,6 +368,8 @@ async def dashboard(request: Request):
     else:
         billing_summary["note"] = "未设置预算监控，当前 Always Free 账户花费：$0.00"
 
+    billing_summary["last_check_local"] = _to_local(billing_summary["last_check"])
+
     # 调度任务状态
     scheduler_status = None
     if scheduler:
@@ -279,14 +379,15 @@ async def dashboard(request: Request):
         # 各任务对应的刷新间隔（秒），用于页面上直观展示
         interval_map = {
             "instance_check": settings.MONITOR_INTERVAL,
+            "disk_check": settings.MONITOR_INTERVAL,
             "billing_check": settings.BILLING_CHECK_INTERVAL,
         }
         scheduler_status = [
             {
                 "id": j.id,
                 "name": j.name,
-                "next_run": str(j.next_run_time) if j.next_run_time else None,
-                "last_run": last_runs.get(j.id),
+                "next_run": _to_local(j.next_run_time) if j.next_run_time else None,
+                "last_run": _to_local(last_runs.get(j.id)),
                 "interval": interval_map.get(j.id),
             }
             for j in scheduler.get_jobs()
@@ -302,6 +403,8 @@ async def dashboard(request: Request):
         "billing_summary": billing_summary,
         "status_history": status_history,
         "scheduler_status": scheduler_status,
+        "disk": disk,
+        "display_tz": _DISPLAY_TZ_NAME,
         "oci_configured": oci_ready,
         "webhook_configured": bool(settings.WEBHOOK_URL),
     })

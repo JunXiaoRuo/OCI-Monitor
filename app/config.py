@@ -114,7 +114,8 @@ class Settings:
     # ==================================================================
     ALERT_CPU_THRESHOLD: int = _int("ALERT_CPU_THRESHOLD", 85)       # CPU 使用率 %
     ALERT_MEMORY_THRESHOLD: int = _int("ALERT_MEMORY_THRESHOLD", 90)  # 内存使用率 %
-    # 注意：OCI 不提供磁盘使用率百分比指标，本项当前不参与判断，保留以兼容配置
+    # 磁盘容量告警阈值（%）。OCI Monitoring 不提供容量指标，
+    # 本项针对的是面板自行读取的文件系统容量（见 main.py 的 _disk_usage）。
     ALERT_DISK_THRESHOLD: int = _int("ALERT_DISK_THRESHOLD", 85)
     ALERT_BUDGET_LIMIT: float = _float("ALERT_BUDGET_LIMIT", 0.0)    # 预算上限（0 表示不限）
 
