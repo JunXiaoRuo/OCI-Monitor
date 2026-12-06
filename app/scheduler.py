@@ -3,8 +3,11 @@
 
 使用 APScheduler 注册三类定时任务：
   实例资源监控   采集实例指标 + 检查资源阈值 + 检查免费套餐（MONITOR_INTERVAL）
-  实例状态检查   仅检查实例状态变更（STATUS_CHECK_INTERVAL）
   账单检查       检查花费与预算（BILLING_CHECK_INTERVAL）
+  流量监控       读取 vnStat 本月流量并检查额度（BILLING_CHECK_INTERVAL）
+
+说明：实例状态检查已并入实例资源监控，不再单独注册任务；
+      磁盘容量检查同样并入实例资源监控，与其同频执行。
 
 多账号处理：
   数据库中配置了账号时，逐个账号独立检查，任一账号失败不影响其他账号；
@@ -15,7 +18,9 @@
   注意该集合仅存在于内存，容器重启后会清空（重启后可能重发一次告警）。
 """
 
+import asyncio
 import logging
+from datetime import datetime, timezone
 from typing import Dict
 
 from app import database as db
@@ -27,6 +32,11 @@ from app.monitors.billing_monitor import (
     get_budgets,
 )
 from app.monitors.freetier_monitor import check_free_tier_compliance
+from app.monitors.traffic_monitor import (
+    check_traffic_alerts,
+    check_traffic_forecast,
+    get_traffic_stats,
+)
 from app.monitors.instance_monitor import (
     check_instance_status_changes,
     check_resource_alerts,
@@ -39,6 +49,7 @@ from app.notifier import (
     send_instance_status_alert,
     send_resource_alert,
     send_spend_limit_alert,
+    send_traffic_alert,
 )
 from app.oci_client import create_client_from_account, oci_client
 
@@ -409,11 +420,61 @@ async def run_billing_check():
         _last_run_times["billing_check"] = datetime.now(timezone.utc).isoformat()
 
 
+async def run_traffic_check():
+    """读取 vnStat 本月流量，超阈值则推送告警。
+
+    说明：
+      · 该任务不调用 OCI API，只读本机 SQLite，开销极小
+      · 与账单检查同频执行（默认 1 小时），因为流量判断本身不需要更频繁
+      · 原先由宿主机 cron 上的 traffic-alert.sh 发邮件实现，
+        现在统一到面板，邮件脚本已移除，避免两套通知重复
+    """
+    try:
+        stats = await asyncio.to_thread(get_traffic_stats)
+
+        if not stats.get("available"):
+            logger.warning(f"流量检查跳过：{stats.get('reason')}")
+            _last_run_times["traffic_check"] = datetime.now(timezone.utc).isoformat()
+            return
+
+        logger.info(
+            f"流量检查：{stats['month']} {stats['interface']} — "
+            f"出站 {stats['used_tb']:.4f} TB / {stats['limit_tb']:.0f} TB"
+            f"（{stats['percent']:.2f}%）"
+        )
+
+        # ---- 已超额度 / 接近额度 ----
+        warnings = await asyncio.to_thread(check_traffic_alerts, stats)
+        for w in warnings:
+            # 冷却 6 小时：超限是持续状态，每小时检查一次，
+            # 若不去重会在超限期间每小时推一条，把 Webhook 刷屏。
+            if await db.has_recent_alert("traffic", "本月流量告警", 6 * 3600):
+                logger.info("流量告警处于冷却期，跳过推送")
+                continue
+            await db.save_alert("traffic", "本月流量告警", w["message"],
+                                w["severity"], w)
+            await send_traffic_alert([w])
+
+        # ---- 预估将超额 ----
+        forecasts = await asyncio.to_thread(check_traffic_forecast, stats)
+        for w in forecasts:
+            if await db.has_recent_alert("traffic", "流量预估告警", 12 * 3600):
+                logger.info("流量预估告警处于冷却期，跳过推送")
+                continue
+            await db.save_alert("traffic", "流量预估告警", w["message"],
+                                w["severity"], w)
+            await send_traffic_alert([w])
+
+    except Exception as e:
+        logger.error(f"流量检查失败：{e}", exc_info=True)
+    finally:
+        _last_run_times["traffic_check"] = datetime.now(timezone.utc).isoformat()
+
+
 # ======================================================================
 # 调度器装配
 # ======================================================================
 def setup_scheduler(app):
-    """创建并配置 APScheduler 实例。
 
     注意：实例资源监控与实例状态检查原本都指向 run_instance_check，
     但检查间隔不同（前者 300 秒、后者 60 秒）。两个任务同时存在会让
@@ -437,6 +498,16 @@ def setup_scheduler(app):
 
     # 磁盘容量检查已并入 run_instance_check 同频执行，无需单独注册任务。
     # 若单独注册会与实例监控在同一时刻重复触发，造成日志与告警重复。
+
+    # 流量检查（读本机 vnStat，不调用 OCI API，因此与账单检查同频即可）
+    scheduler.add_job(
+        run_traffic_check,
+        "interval",
+        seconds=settings.BILLING_CHECK_INTERVAL,
+        id="traffic_check",
+        name="流量监控",
+        replace_existing=True,
+    )
 
     # 账单检查
     scheduler.add_job(

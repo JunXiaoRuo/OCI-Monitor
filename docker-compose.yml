@@ -27,6 +27,24 @@ services:
       - ./config:/app/config:ro
       # 数据目录可写：存放 SQLite 数据库，重启不丢数据
       - ./data:/app/data
+      # vnStat 数据库只读挂载：用于统计本月真实流量
+      #
+      # 为什么需要它：OCI 的 NetworksBytesIn/Out 是「开机至今累计」计数器，
+      #   不按自然月归零，无法判断本月是否超出 10 TB 免费出站额度。
+      #   vnStat 以 60 秒周期采样网卡、按月归档，与 OCI 计费口径一致。
+      #
+      # 为什么是只读：vnstatd 长期以读写方式持有该数据库，容器若以读写方式
+      #   挂载可能干扰它正常写入；只读挂载配合 SQLite 的 mode=ro 打开方式
+      #   可完全避免锁冲突。
+      #
+      # create_host_path：宿主机若未安装 vnStat，缺目录时自动创建空目录，
+      #   面板显示「流量数据不可用」而不是让容器启动失败。
+      - type: bind
+        source: /var/lib/vnstat
+        target: /vnstat
+        read_only: true
+        bind:
+          create_host_path: true
 
     environment:
       # ---- 时区 ----

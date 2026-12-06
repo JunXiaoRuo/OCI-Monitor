@@ -283,6 +283,7 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
     <div class="actions">
         <button class="act pri" onclick="triggerCheck('instances')">⚡ 扫描实例 SCAN</button>
         <button class="act pri" onclick="triggerCheck('billing')">💰 检查账单 BILLING</button>
+        <button class="act pri" onclick="triggerCheck('traffic')">🌐 检查流量 TRAFFIC</button>
         <button class="act pri" onclick="checkFreeTier()">🆓 免费套餐 FREE TIER</button>
         <button class="act ghost" onclick="testWebhook()">🔔 测试通知 TEST</button>
     </div>
@@ -323,6 +324,52 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
                  style="width: {{ disk.percent if disk.percent <= 100 else 100 }}%"></div>
         </div>
         <div class="disk-note">数据来源：本机文件系统统计，随「实例资源监控」同频刷新</div>
+    </div>
+
+    {# 流量额度：OCI 只有「开机至今累计」计数器，本月真实流量必须取自本机 vnStat #}
+    <div class="ft disk-card">
+        <div class="ft-h">
+            <span class="ft-t">🌐 流量额度 TRAFFIC QUOTA</span>
+            {% if not traffic.available %}
+                <span class="tag other">数据不可用</span>
+            {% elif traffic.level == 'crit' %}
+                <span class="tag off">⚠️ {{ traffic.percent }}% 已超额</span>
+            {% elif traffic.level == 'warn' %}
+                <span class="tag other">{{ traffic.percent }}% 接近上限</span>
+            {% else %}
+                <span class="tag on">{{ traffic.percent }}%</span>
+            {% endif %}
+        </div>{% if not traffic.available %}
+        <div class="disk-note" style="color:var(--gold);margin-top:8px;">{{ traffic.reason }}</div>{% else %}
+        <div class="ft-chips">
+            <div class="ft-chip">
+                <div class="fl">本月出站 EGRESS</div>
+                <div class="fv {% if traffic.level == 'crit' %}warn{% endif %}">{{ traffic.tx_h }}</div>
+            </div>
+            <div class="ft-chip">
+                <div class="fl">本月入站 INGRESS</div>
+                <div class="fv sm">{{ traffic.rx_h }}</div>
+            </div>
+            <div class="ft-chip">
+                <div class="fl">免费额度 LIMIT</div>
+                <div class="fv">{{ "%.0f"|format(traffic.limit_tb) }} TB</div>
+            </div>
+            <div class="ft-chip">
+                <div class="fl">剩余额度 REMAINING</div>
+                <div class="fv ok">{{ "%.3f"|format(traffic.remaining_tb) }} TB</div>
+            </div>
+        </div>
+        <div class="disk-bar">
+            <div class="disk-fill {% if traffic.level == 'crit' %}crit{% elif traffic.level == 'warn' %}warn{% endif %}"
+                 style="width: {{ traffic.bar_pct }}%"></div>
+        </div>
+        <div class="disk-note">
+            统计月份 {{ traffic.month }} · 网卡 {{ traffic.interface }} ·
+            今日出站 {{ traffic.day_h }} ·
+            按当前速率预估整月底 <span style="color:{% if traffic.forecast_over %}var(--red){% else %}var(--text3){% endif %};">{{ "%.3f"|format(traffic.forecast_tb) }} TB</span>
+            {% if traffic.forecast_over %} ⚠️ 将超额{% endif %}
+            <br>数据来源：本机 vnStat（自然月统计，仅出站计费；入站永久免费），随「流量监控」同频刷新
+        </div>{% endif %}
     </div>
 
     <div class="grid">
@@ -484,6 +531,15 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
                     <div class="field"><label>预算告警金额 BUDGET ALERT (USD)</label><input type="number" id="s-budget-limit" min="0" step="0.01" placeholder="0 = 不启用"></div>
                     <div class="hint" style="margin-top:-6px;font-size:11px;line-height:1.6;">实际花费超过此金额即推送 Webhook 通知，填 0 表示不启用。<br>与 OCI 控制台创建的预算互相独立，可同时生效。</div>
                 </div>
+                <div>
+                    <div style="font-family:'Orbitron',monospace;font-weight:700;font-size:12px;margin-bottom:12px;letter-spacing:2px;">🌐 流量 TRAFFIC</div>
+                    <div class="field"><label>免费额度 LIMIT (TB)</label><input type="number" id="s-traffic-limit" min="0" step="0.5" placeholder="9"></div>
+                    <div class="field"><label>网卡 INTERFACE</label><input type="text" id="s-traffic-iface" placeholder="enp0s6" disabled></div>
+                    <div class="hint" style="margin-top:-6px;font-size:11px;line-height:1.6;">
+                        OCI 每自然月前 10 TB 出站免费，默认填 9 留 1 TB 安全余量。<br>
+                        网卡名由环境变量 <code>TRAFFIC_INTERFACE</code> 固定，勿填 docker0。
+                    </div>
+                </div>
             </div>
             <div style="margin-top:16px;">
                 <div style="font-family:'Orbitron',monospace;font-weight:700;font-size:12px;margin-bottom:10px;letter-spacing:2px;">🔗 通知渠道 WEBHOOK</div>
@@ -552,7 +608,8 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelect
 async function triggerCheck(t){
     const b=event.target;b.disabled=true;b.textContent='⏳...';
     try{const r=await fetch(`/api/check/${t}`,{method:'POST'});const d=await r.json();alert('✅ '+d.message);location.reload();}
-    catch(e){alert('❌ '+e.message);}finally{b.disabled=false;b.textContent=t==='instances'?'⚡ 扫描实例 SCAN':'💰 检查账单 BILLING';}
+    catch(e){alert('❌ '+e.message);}finally{b.disabled=false;
+        b.textContent=t==='instances'?'⚡ 扫描实例 SCAN':(t==='traffic'?'🌐 检查流量 TRAFFIC':'💰 检查账单 BILLING');}
 }
 async function testWebhook(){
     const b=event.target;b.disabled=true;
@@ -599,6 +656,11 @@ async function loadSettings(){
         el('s-billing').value=c.billing_check_interval;el('s-cpu').value=c.thresholds.cpu;
         el('s-mem').value=c.thresholds.memory;el('s-disk').value=c.thresholds.disk;
         el('s-budget-limit').value=c.thresholds.budget||0;
+        // 流量配置：额度可改，网卡名只做展示（由环境变量固定）
+        if(c.traffic){
+            el('s-traffic-limit').value=c.traffic.limit_tb||9;
+            el('s-traffic-iface').value=c.traffic.interface||'';
+        }
         el('s-notify-inst').checked=c.notify.instance_status;
         el('s-notify-res').checked=c.notify.resource_alert;
         el('s-notify-bill').checked=c.notify.billing;
@@ -613,6 +675,7 @@ async function saveSettings(){
             billing_check_interval:+el('s-billing').value,alert_cpu_threshold:+el('s-cpu').value,
             alert_memory_threshold:+el('s-mem').value,alert_disk_threshold:+el('s-disk').value,
             alert_budget_limit:+(el('s-budget-limit').value||0),
+            traffic_limit_tb:+(el('s-traffic-limit').value||9),
             notify_instance_status:el('s-notify-inst').checked,notify_resource_alert:el('s-notify-res').checked,
             notify_billing:el('s-notify-bill').checked,
             webhook_url:el('s-webhook-url').value,webhook_type:el('s-webhook-type').value};

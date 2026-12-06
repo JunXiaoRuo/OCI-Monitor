@@ -127,6 +127,29 @@ class Settings:
     ALERT_BUDGET_LIMIT: float = _float("ALERT_BUDGET_LIMIT", 0.0)
 
     # ==================================================================
+    # 流量监控（基于 vnStat）
+    # ==================================================================
+    # ⚠️ 为什么不用 OCI 的 NetworksBytesIn/Out：
+    #   那两个指标是「自实例启动至今」的累计计数器，不按自然月归零，
+    #   还包含容器网络内部流量，无法判断本月是否超出免费额度。
+    #   因此改为读取本机 vnStat 数据库，它与 OCI 计费口径一致
+    #   （自然月、只算出站）。
+    #
+    # 网卡名：必须填真实对外网卡，不能填 docker0/br-* 这类网桥，
+    # 否则会把容器之间互访的流量重复计入。
+    TRAFFIC_INTERFACE: str = _str("TRAFFIC_INTERFACE", "enp0s6")
+
+    # 出站免费额度（TB）。OCI 每自然月前 10 TB 出站免费（按大区计）。
+    # 这里按十进制 TB（1000^4 字节）计算，与 OCI 计费单位一致。
+    # 设为 9 而非 10，是故意留 1 TB 安全余量：等到真用满 10 TB 才告警
+    # 往往已经来不及，留余量可以让用户在计费发生前就介入。
+    TRAFFIC_LIMIT_TB: float = _float("TRAFFIC_LIMIT_TB", 9.0)
+
+    # 接近阈值的提醒百分比。例如 90 表示用量达到额度的 90% 时先发一次警告，
+    # 此时尚未超限、不产生费用，只是提醒尽快处理。
+    TRAFFIC_WARN_PERCENT: float = _float("TRAFFIC_WARN_PERCENT", 90.0)
+
+    # ==================================================================
     # Web 面板
     # ==================================================================
     WEB_PORT: int = _int("WEB_PORT", 8199)
@@ -162,6 +185,7 @@ class Settings:
             "MONITOR_INTERVAL", "BILLING_CHECK_INTERVAL", "STATUS_CHECK_INTERVAL",
             "ALERT_CPU_THRESHOLD", "ALERT_MEMORY_THRESHOLD",
             "ALERT_DISK_THRESHOLD", "ALERT_BUDGET_LIMIT",
+            "TRAFFIC_INTERFACE", "TRAFFIC_LIMIT_TB", "TRAFFIC_WARN_PERCENT",
             "NOTIFY_INSTANCE_STATUS", "NOTIFY_RESOURCE_ALERT", "NOTIFY_BILLING",
         ]
         return {k: getattr(cls, k) for k in keys}

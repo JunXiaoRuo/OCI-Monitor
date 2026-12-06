@@ -198,6 +198,53 @@ async def send_spend_limit_alert(warnings: List[Dict]):
         await send_webhook(title, content, w)
 
 
+async def send_traffic_alert(warnings: List[Dict]):
+    """发送流量额度告警。
+
+    覆盖三种情况，都在同一个函数里处理，靠 message 区分：
+      · 已超额度（severity=critical）—— 已开始产生费用
+      · 接近额度（severity=warning） —— 还未超，只是提醒
+      · 预估将超额（type=traffic_forecast）—— 按当前速度月底会超
+
+    与前端的流量卡片数据同源（都来自 vnStat），因此通知里显示的
+    数字与面板上看到的完全一致，不会出现两套口径。
+    """
+    if not warnings:
+        return
+
+    for w in warnings:
+        is_forecast = w.get("type") == "traffic_forecast"
+
+        if is_forecast:
+            title = "📈 流量预估告警：月底将超额"
+        elif w.get("severity") == "critical":
+            title = "🚨 流量告警：已超出免费额度！"
+        else:
+            title = "⚠️ 流量提醒：接近免费额度"
+
+        content = (
+            f"**统计月份**：{w.get('month')}\n"
+            f"**网卡**：{w.get('interface')}\n"
+            f"**本月出站**：{w.get('used_tb', 0):.4f} TB\n"
+            f"**免费额度**：{w.get('limit_tb', 0):.0f} TB\n"
+            f"**已用比例**：{w.get('percent', 0):.1f}%\n"
+        )
+        if is_forecast:
+            content += f"**月底预估**：{w.get('forecast_tb', 0):.2f} TB\n"
+        if w.get("over_tb"):
+            content += (
+                f"**超出额度**：{w['over_tb']:.4f} TB\n"
+                f"**预计费用**：约 ${w['over_tb'] * 1024 * 0.0085:.2f}"
+                f"（按 $0.0085/GB 估算）\n"
+            )
+        content += (
+            f"\n---\n"
+            f"数据来源：本机 vnStat（自然月统计，仅计出站）\n"
+            f"入站流量永久免费、不计入额度。"
+        )
+        await send_webhook(title, content, w)
+
+
 async def send_free_tier_alert(warnings: List[Dict]):
     """发送免费套餐额度超标告警。"""
     if not warnings:

@@ -36,8 +36,14 @@ from app.auth import (
 from app.config import save_overrides, settings
 from app.config import SETTINGS_OVERRIDE_FILE as _SETTINGS_FILE
 from app.monitors.freetier_monitor import check_free_tier_compliance
+from app.monitors.traffic_monitor import get_traffic_stats
 from app.notifier import send_webhook
-from app.scheduler import run_billing_check, run_instance_check, setup_scheduler
+from app.scheduler import (
+    run_billing_check,
+    run_instance_check,
+    run_traffic_check,
+    setup_scheduler,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -152,6 +158,66 @@ def _fmt_bytes(value) -> str:
 # ======================================================================
 # 时区与时间格式化
 # ======================================================================
+def _traffic_view(stats: dict) -> dict:
+    """把 traffic_monitor.get_traffic_stats() 的结果转成模板友好的结构。
+
+    为什么要单独做一层转换：
+      模板里不适合做单位换算和格式化，容易写错且难调试。
+      这里统一算好可读字符串与进度条参数，模板只负责展示。
+
+    单位说明（重要）：
+      · TB / GB 用十进制（1000^4 / 1000^3），与 OCI 计费口径一致
+      · 这样界面上的「已用 X TB」与 OCI 账单里的数字可以对得上
+      · 不能用 GiB 那一套（1024^3），否则会比账单小 7%，容易误判余量
+    """
+    if not stats.get("available"):
+        return {
+            "available": False,
+            "reason": stats.get("reason") or "流量数据不可用",
+            "interface": stats.get("interface"),
+        }
+
+    def _fmt_dec(nbytes, unit_divisor, unit):
+        """按十进制单位格式化，保留 2 位小数。"""
+        try:
+            return f"{float(nbytes) / unit_divisor:.2f} {unit}"
+        except (TypeError, ValueError):
+            return f"0.00 {unit}"
+
+    tb = 1000 ** 4
+    gb = 1000 ** 3
+
+    percent = stats.get("percent") or 0.0
+    # 进度条宽度封顶 100%，超限部分靠颜色和文字表达，避免溢出容器
+    bar_pct = min(100.0, max(0.0, percent))
+
+    return {
+        "available": True,
+        "reason": "",
+        "interface": stats.get("interface"),
+        "month": stats.get("month"),
+        "rx_h": _fmt_dec(stats.get("rx_bytes"), gb, "GB"),
+        "tx_h": _fmt_dec(stats.get("tx_bytes"), gb, "GB"),
+        "tx_tb_h": _fmt_dec(stats.get("tx_bytes"), tb, "TB"),
+        "total_h": _fmt_dec(stats.get("total_bytes"), gb, "GB"),
+        "day_h": _fmt_dec(stats.get("day_bytes"), gb, "GB"),
+        "used_tb": stats.get("used_tb") or 0.0,
+        "limit_tb": stats.get("limit_tb") or 0.0,
+        "remaining_tb": stats.get("remaining_tb") or 0.0,
+        "forecast_tb": stats.get("forecast_tb") or 0.0,
+        "percent": round(percent, 1),
+        "bar_pct": round(bar_pct, 1),
+        # 预警等级：超限 / 接近 / 正常，模板据此决定颜色
+        "level": (
+            "crit" if percent >= 100
+            else ("warn" if percent >= 90 else "ok")
+        ),
+        # 预估是否会超额，用于在卡片上单独提示
+        "forecast_over": (stats.get("forecast_tb") or 0) > (stats.get("limit_tb") or 0),
+        "updated_at": stats.get("updated_at"),
+    }
+
+
 # 面板统一按此时区展示时间；数据库内仍存 UTC，避免夏令时与迁移问题
 _DISPLAY_TZ_NAME = os.getenv("DISPLAY_TZ", "Asia/Shanghai")
 
@@ -362,6 +428,12 @@ async def dashboard(request: Request):
     # 磁盘容量（OCI 不提供，直接读文件系统）
     disk = _disk_usage()
 
+    # 流量统计（读本机 vnStat 数据库，自然月口径、只计出站）
+    # 该函数只读 SQLite，开销极小，因此直接在页面渲染时同步读取；
+    # 若 vnStat 未挂载或不可用，返回 available=False，页面显示提示而不报错。
+    traffic = get_traffic_stats()
+    traffic_view = _traffic_view(traffic)
+
     # 汇总账单信息
     billing_summary = {
         "total_spend": 0.0,
@@ -389,6 +461,7 @@ async def dashboard(request: Request):
         interval_map = {
             "instance_check": settings.MONITOR_INTERVAL,
             "billing_check": settings.BILLING_CHECK_INTERVAL,
+            "traffic_check": settings.BILLING_CHECK_INTERVAL,
         }
 
         # 磁盘容量检查与实例监控同步执行（同一间隔、同一时刻），
@@ -423,6 +496,7 @@ async def dashboard(request: Request):
         "status_history": status_history,
         "scheduler_status": scheduler_status,
         "disk": disk,
+        "traffic": traffic_view,
         "display_tz": _DISPLAY_TZ_NAME,
         "oci_configured": oci_ready,
         "webhook_configured": bool(settings.WEBHOOK_URL),
@@ -511,6 +585,13 @@ async def api_trigger_billing_check():
     """手动触发一次账单检查。"""
     await run_billing_check()
     return {"message": "账单检查已触发"}
+
+
+@app.post("/api/check/traffic")
+async def api_trigger_traffic_check():
+    """手动触发一次流量检查（读取 vnStat 并判断是否超阈值）。"""
+    await run_traffic_check()
+    return {"message": "流量检查已触发"}
 
 
 @app.post("/api/test-webhook")
@@ -616,6 +697,13 @@ async def api_config():
             "disk": settings.ALERT_DISK_THRESHOLD,
             "budget": settings.ALERT_BUDGET_LIMIT,
         },
+        # 流量相关配置：网卡名、免费额度、提醒百分比
+        "traffic": {
+            "interface": settings.TRAFFIC_INTERFACE,
+            "limit_tb": settings.TRAFFIC_LIMIT_TB,
+            "warn_percent": settings.TRAFFIC_WARN_PERCENT,
+            "limit_source": _source("TRAFFIC_LIMIT_TB"),
+        },
         "notify": {
             "instance_status": settings.NOTIFY_INSTANCE_STATUS,
             "resource_alert": settings.NOTIFY_RESOURCE_ALERT,
@@ -695,6 +783,16 @@ async def api_update_settings(request: Request):
             val = 0.0
         _set("ALERT_BUDGET_LIMIT", "ALERT_BUDGET_LIMIT", val,
              f"预算告警金额：${val:.2f}" if val > 0 else "预算告警金额：已关闭")
+
+    # 流量免费额度（TB）：OCI 每自然月前 10 TB 出站免费，
+    # 实际默认取 9 TB 留 1 TB 安全余量，可在面板调整。
+    if "traffic_limit_tb" in data:
+        try:
+            val = max(0.0, round(float(data["traffic_limit_tb"]), 2))
+        except (TypeError, ValueError):
+            val = 0.0
+        _set("TRAFFIC_LIMIT_TB", "TRAFFIC_LIMIT_TB", val,
+             f"流量额度：{val:.2f} TB")
 
     # ---- 通知开关 ----
     if "notify_instance_status" in data:
