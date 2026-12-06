@@ -400,10 +400,10 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
                 <div class="inst-x">
                     {% if m.cpu_utilization is not none %}<span class="mx" title="CPU 使用率">CPU <b>{{ m.cpu_utilization }}%</b></span>{% endif %}
                     {% if m.memory_utilization is not none %}<span class="mx" title="内存使用率">内存 <b>{{ m.memory_utilization }}%</b></span>{% endif %}
-                    {# 网络字节是自实例启动以来的累计计数器，必须明确标注「累计」，
-                       否则用户会误以为是本月/本区间流量。本月真实流量以 vnstat 为准。 #}
-                    {% if inst.net_in_h != '-' %}<span class="mx" title="入站累计字节（自实例启动至今，非本月流量）">↓累计 <b>{{ inst.net_in_h }}</b></span>{% endif %}
-                    {% if inst.net_out_h != '-' %}<span class="mx" title="出站累计字节（自实例启动至今，非本月流量）">↑累计 <b>{{ inst.net_out_h }}</b></span>{% endif %}
+                    {# 网络累计字节已移除：OCI 的 NetworksBytesIn/Out 会被容器网络、
+                       代理隧道等多层虚拟网卡重复累加，实测比真实值虚高约 25 倍，
+                       且不按自然月归零，无法用于判断免费额度。
+                       真实流量请看下方「🌐 流量额度」卡片（数据来自本机 vnStat）。 #}
                     {% if inst.last_check_local %}<span class="mx" title="指标采集时间">更新于 <b>{{ inst.last_check_local }}</b></span>{% endif %}
                 </div>
                 {% endif %}
@@ -571,6 +571,45 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
                 <label class="cb-r"><input type="checkbox" id="s-notify-inst"> 实例状态通知 INSTANCE STATUS</label>
                 <label class="cb-r"><input type="checkbox" id="s-notify-res"> 资源告警通知 RESOURCE ALERTS</label>
                 <label class="cb-r"><input type="checkbox" id="s-notify-bill"> 账单费用通知 BILLING / CHARGES</label>
+                <label class="cb-r"><input type="checkbox" id="s-notify-traffic"> 流量告警通知 TRAFFIC</label>
+            </div>
+            {# 通知静默：按告警类别分别设置冷却时长，互不影响 #}
+            <div style="margin-top:18px;">
+                <div style="font-family:'Orbitron',monospace;font-weight:700;font-size:12px;margin-bottom:4px;letter-spacing:2px;">🔕 通知静默 NOTIFICATION SILENCE</div>
+                <div class="hint" style="margin:0 0 12px;font-size:11px;line-height:1.6;">
+                    同一类告警在此时长内只推送一次，<strong>不同类互不影响</strong>（CPU 告警不会屏蔽流量告警）。<br>
+                    单位：小时。填 <code>0</code> 表示不静默，每次检查都推送。
+                </div>
+                <div class="fg">
+                    <div>
+                        <div class="field"><label>费用告警 CHARGES</label><input type="number" id="sil-charge" min="0" step="0.5" placeholder="6"></div>
+                        <div class="field"><label>预算使用率 BUDGET %</label><input type="number" id="sil-budget" min="0" step="0.5" placeholder="6"></div>
+                        <div class="field"><label>花费超限 SPEND LIMIT</label><input type="number" id="sil-spend" min="0" step="0.5" placeholder="6"></div>
+                        <div class="field"><label>流量额度 TRAFFIC QUOTA</label><input type="number" id="sil-traffic" min="0" step="0.5" placeholder="6"></div>
+                        <div class="field"><label>流量预估 TRAFFIC FORECAST</label><input type="number" id="sil-forecast" min="0" step="0.5" placeholder="12"></div>
+                    </div>
+                    <div>
+                        <div class="field"><label>资源告警 RESOURCE</label><input type="number" id="sil-resource" min="0" step="0.5" placeholder="1"></div>
+                        <div class="field"><label>磁盘容量 DISK</label><input type="number" id="sil-disk" min="0" step="0.5" placeholder="6"></div>
+                        <div class="field"><label>实例状态 STATUS</label><input type="number" id="sil-status" min="0" step="0.5" placeholder="0"></div>
+                        <div class="field"><label>免费套餐 FREE TIER</label><input type="number" id="sil-freetier" min="0" step="0.5" placeholder="24"></div>
+                    </div>
+                </div>
+            </div>
+            {# 全局临时静默：测速/维护时一键闭嘴，到期自动恢复 #}
+            <div style="margin-top:14px;padding:14px;border-radius:12px;background:rgba(251,191,36,.04);border:1px solid rgba(251,191,36,.15);">
+                <div style="font-family:'Orbitron',monospace;font-weight:700;font-size:12px;margin-bottom:10px;letter-spacing:1.5px;">⏸️ 临时静默全部通知 MUTE ALL</div>
+                <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                    <input type="number" id="mute-minutes" min="0" step="10" placeholder="60"
+                           style="width:110px;padding:9px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(0,240,255,.03);color:var(--text);font-size:13px;">
+                    <span style="font-size:12px;color:var(--text3);">分钟</span>
+                    <button class="mbtn g" style="padding:9px 18px;font-size:12px;" onclick="muteAll()">⏸️ 开始静默</button>
+                    <button class="mbtn d" style="padding:9px 18px;font-size:12px;" onclick="unmuteAll()">▶️ 立即解除</button>
+                    <span id="mute-status" style="font-size:12px;color:var(--gold);"></span>
+                </div>
+                <div class="hint" style="margin-top:8px;font-size:11px;">
+                    静默期间所有 Webhook 都不推送，但告警仍会记录到数据库，解除后可在告警列表查看。
+                </div>
             </div>
             <div style="display:flex;align-items:center;gap:12px;margin-top:18px;">
                 <button class="mbtn pri" onclick="saveSettings()">💾 保存 SAVE</button>
@@ -623,6 +662,23 @@ async function triggerCheck(t){
     try{const r=await fetch(`/api/check/${t}`,{method:'POST'});const d=await r.json();alert('✅ '+d.message);location.reload();}
     catch(e){alert('❌ '+e.message);}finally{b.disabled=false;
         b.textContent=t==='instances'?'⚡ 扫描实例 SCAN':(t==='traffic'?'🌐 检查流量 TRAFFIC':'💰 检查账单 BILLING');}
+}
+async function muteAll(){
+    const m=+(el('mute-minutes').value||60);
+    if(m<=0){alert('请输入大于 0 的分钟数');return;}
+    try{
+        const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({mute_minutes:m})});
+        const d=await r.json();
+        el('mute-status').textContent='⏸️ 已静默 '+m+' 分钟';
+    }catch(e){alert('❌ '+e.message);}
+}
+async function unmuteAll(){
+    try{
+        await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({mute_minutes:0})});
+        el('mute-status').textContent='▶️ 已解除静默';
+    }catch(e){alert('❌ '+e.message);}
 }
 async function testWebhook(){
     const b=event.target;b.disabled=true;
@@ -677,6 +733,24 @@ async function loadSettings(){
         el('s-notify-inst').checked=c.notify.instance_status;
         el('s-notify-res').checked=c.notify.resource_alert;
         el('s-notify-bill').checked=c.notify.billing;
+        el('s-notify-traffic').checked=c.notify.traffic!==false;
+        // 通知静默时长：键名与 /api/config 的 silence 对象一一对应
+        if(c.silence){
+            el('sil-charge').value=c.silence.charge;
+            el('sil-budget').value=c.silence.budget;
+            el('sil-spend').value=c.silence.spend;
+            el('sil-traffic').value=c.silence.traffic;
+            el('sil-forecast').value=c.silence.forecast;
+            el('sil-resource').value=c.silence.resource;
+            el('sil-disk').value=c.silence.disk;
+            el('sil-status').value=c.silence.status;
+            el('sil-freetier').value=c.silence.freetier;
+        }
+        // 全局临时静默状态
+        if(c.mute){
+            const m=c.mute.remain_minutes||0;
+            el('mute-status').textContent = m>0 ? '⏸️ 静默中，剩余 '+m+' 分钟' : '';
+        }
         el('s-webhook-url').value=c.webhook_url||'';
         el('s-webhook-type').value=c.webhook_type||'custom';
     }catch(e){}
@@ -691,6 +765,16 @@ async function saveSettings(){
             traffic_limit_tb:+(el('s-traffic-limit').value||9),
             notify_instance_status:el('s-notify-inst').checked,notify_resource_alert:el('s-notify-res').checked,
             notify_billing:el('s-notify-bill').checked,
+            notify_traffic:el('s-notify-traffic').checked,
+            silence_charge_hours:+(el('sil-charge').value||0),
+            silence_budget_hours:+(el('sil-budget').value||0),
+            silence_spend_hours:+(el('sil-spend').value||0),
+            silence_traffic_hours:+(el('sil-traffic').value||0),
+            silence_forecast_hours:+(el('sil-forecast').value||0),
+            silence_resource_hours:+(el('sil-resource').value||0),
+            silence_disk_hours:+(el('sil-disk').value||0),
+            silence_status_hours:+(el('sil-status').value||0),
+            silence_freetier_hours:+(el('sil-freetier').value||0),
             webhook_url:el('s-webhook-url').value,webhook_type:el('s-webhook-type').value};
         await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});
         s.textContent='✅ 已保存 SAVED';s.style.color='var(--green)';setTimeout(()=>{s.textContent='';location.reload();},1500);

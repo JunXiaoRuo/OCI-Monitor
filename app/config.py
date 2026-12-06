@@ -163,6 +163,42 @@ class Settings:
     NOTIFY_INSTANCE_STATUS: bool = _bool("NOTIFY_INSTANCE_STATUS", True)
     NOTIFY_RESOURCE_ALERT: bool = _bool("NOTIFY_RESOURCE_ALERT", True)
     NOTIFY_BILLING: bool = _bool("NOTIFY_BILLING", True)
+    NOTIFY_TRAFFIC: bool = _bool("NOTIFY_TRAFFIC", True)
+
+    # ==================================================================
+    # 通知静默（去重冷却）
+    # ==================================================================
+    # 用途：告警一旦成立往往会持续存在（如「CPU 超过 85%」「本月流量超额度」），
+    # 而检查是周期性执行的。若不做静默，同一个问题会被反复推送、淹没其他通知。
+    #
+    # ⚠️ 静默的作用范围是「同一类告警的同一个对象」，不同类互不影响：
+    #      · CPU 告警的静默不会影响内存告警
+    #      · A 实例的告警不会影响 B 实例
+    #      · 流量告警与费用告警完全独立
+    #    实现方式见 database.has_recent_alert(alert_type, title, seconds)。
+    #
+    # 单位：小时。填 0 表示不静默（每次检查都推送）。
+    #
+    # 默认值的取舍：
+    #   费用/预算/流量 等「会产生真金白银」的告警取 6 小时——
+    #     既要反复提醒直到用户处理，又不至于每小时刷屏。
+    #   资源告警（CPU/内存）波动性强，1 小时一次足够。
+    #   流量「预估超额」只是一项预测，12 小时足够，避免与真实超额告警重复。
+    #   实例状态是离散事件，每次都必须通知，故为 0。
+    SILENCE_CHARGE_HOURS: float = _float("SILENCE_CHARGE_HOURS", 6)      # 费用告警
+    SILENCE_BUDGET_HOURS: float = _float("SILENCE_BUDGET_HOURS", 6)      # 预算使用率
+    SILENCE_SPEND_HOURS: float = _float("SILENCE_SPEND_HOURS", 6)        # 花费超限
+    SILENCE_TRAFFIC_HOURS: float = _float("SILENCE_TRAFFIC_HOURS", 6)    # 流量额度
+    SILENCE_FORECAST_HOURS: float = _float("SILENCE_FORECAST_HOURS", 12)  # 流量预估
+    SILENCE_RESOURCE_HOURS: float = _float("SILENCE_RESOURCE_HOURS", 1)  # CPU / 内存
+    SILENCE_DISK_HOURS: float = _float("SILENCE_DISK_HOURS", 6)          # 磁盘容量
+    SILENCE_STATUS_HOURS: float = _float("SILENCE_STATUS_HOURS", 0)      # 实例状态
+    SILENCE_FREETIER_HOURS: float = _float("SILENCE_FREETIER_HOURS", 24)  # 免费套餐
+
+    # 全局临时静默：设大于 0 时，在这个时间窗内不推送任何 Webhook。
+    # 用于测速、调试、维护等不希望被打扰的场景。
+    # 实现方式是记录一个截止时间戳，到期自动恢复，无需手动关闭。
+    MUTE_UNTIL_TS: float = _float("MUTE_UNTIL_TS", 0)
 
     # ==================================================================
     # 数据库
@@ -187,6 +223,13 @@ class Settings:
             "ALERT_DISK_THRESHOLD", "ALERT_BUDGET_LIMIT",
             "TRAFFIC_INTERFACE", "TRAFFIC_LIMIT_TB", "TRAFFIC_WARN_PERCENT",
             "NOTIFY_INSTANCE_STATUS", "NOTIFY_RESOURCE_ALERT", "NOTIFY_BILLING",
+            "NOTIFY_TRAFFIC",
+            # 通知静默时长（小时）
+            "SILENCE_CHARGE_HOURS", "SILENCE_BUDGET_HOURS", "SILENCE_SPEND_HOURS",
+            "SILENCE_TRAFFIC_HOURS", "SILENCE_FORECAST_HOURS",
+            "SILENCE_RESOURCE_HOURS", "SILENCE_DISK_HOURS",
+            "SILENCE_STATUS_HOURS", "SILENCE_FREETIER_HOURS",
+            "MUTE_UNTIL_TS",
         ]
         return {k: getattr(cls, k) for k in keys}
 

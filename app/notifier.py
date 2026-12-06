@@ -38,6 +38,20 @@ async def send_webhook(title: str, content: str, data: Dict[str, Any] = None):
         logger.warning("Webhook 未配置，跳过通知")
         return
 
+    # 全局临时静默：测速、维护等场景下一键闭嘴。
+    # 放在最底层统一拦截，这样即使某个新加的告警类型忘了调用
+    # _should_send()，也不会在静默期间漏出去。
+    import time as _time
+    try:
+        mute_until = float(getattr(settings, "MUTE_UNTIL_TS", 0) or 0)
+    except (TypeError, ValueError):
+        mute_until = 0
+    if mute_until and _time.time() < mute_until:
+        remain = int((mute_until - _time.time()) / 60) + 1
+        logger.info(
+            f"[全局静默] 跳过推送（剩余 {remain} 分钟）：{title}")
+        return
+
     payload = _build_payload(title, content, data)
 
     try:

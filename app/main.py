@@ -158,6 +158,23 @@ def _fmt_bytes(value) -> str:
 # ======================================================================
 # 时区与时间格式化
 # ======================================================================
+def _mute_remain_minutes() -> int:
+    """返回全局临时静默的剩余分钟数；0 表示未启用或已到期。
+
+    配成独立函数是为了让 /api/config 与页面展示共用同一套计算，
+    避免两处逻辑不一致（例如一处向上取整、一处向下取整）。
+    """
+    import time as _time
+
+    try:
+        until = float(getattr(settings, "MUTE_UNTIL_TS", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+    remain = until - _time.time()
+    return int(remain / 60) + 1 if remain > 0 else 0
+
+
 def _traffic_view(stats: dict) -> dict:
     """把 traffic_monitor.get_traffic_stats() 的结果转成模板友好的结构。
 
@@ -727,6 +744,25 @@ async def api_config():
             "instance_status": settings.NOTIFY_INSTANCE_STATUS,
             "resource_alert": settings.NOTIFY_RESOURCE_ALERT,
             "billing": settings.NOTIFY_BILLING,
+            "traffic": settings.NOTIFY_TRAFFIC,
+        },
+        # 通知静默时长（小时）：每类告警各自独立，填 0 表示不静默。
+        # 前端用这个对象渲染 9 个输入框。
+        "silence": {
+            "charge": settings.SILENCE_CHARGE_HOURS,
+            "budget": settings.SILENCE_BUDGET_HOURS,
+            "spend": settings.SILENCE_SPEND_HOURS,
+            "traffic": settings.SILENCE_TRAFFIC_HOURS,
+            "forecast": settings.SILENCE_FORECAST_HOURS,
+            "resource": settings.SILENCE_RESOURCE_HOURS,
+            "disk": settings.SILENCE_DISK_HOURS,
+            "status": settings.SILENCE_STATUS_HOURS,
+            "freetier": settings.SILENCE_FREETIER_HOURS,
+        },
+        # 全局临时静默：返回剩余分钟数（0 表示未启用）
+        "mute": {
+            "until_ts": settings.MUTE_UNTIL_TS,
+            "remain_minutes": _mute_remain_minutes(),
         },
         "settings_file": str(_SETTINGS_FILE),
         "settings_file_saved": _SETTINGS_FILE.exists(),
@@ -819,6 +855,41 @@ async def api_update_settings(request: Request):
             val = 0.0
         _set("TRAFFIC_LIMIT_TB", "TRAFFIC_LIMIT_TB", val,
              f"流量额度：{val:.2f} TB")
+
+    # ---- 通知静默时长（小时，填 0 表示每次都发）----
+    # 键名与 /api/config 返回的 silence 对象一致，前端直接映射。
+    _silence_fields = {
+        "silence_charge_hours":   ("SILENCE_CHARGE_HOURS", "费用告警"),
+        "silence_budget_hours":   ("SILENCE_BUDGET_HOURS", "预算使用率"),
+        "silence_spend_hours":    ("SILENCE_SPEND_HOURS", "花费超限"),
+        "silence_traffic_hours":  ("SILENCE_TRAFFIC_HOURS", "流量额度"),
+        "silence_forecast_hours": ("SILENCE_FORECAST_HOURS", "流量预估"),
+        "silence_resource_hours": ("SILENCE_RESOURCE_HOURS", "资源告警"),
+        "silence_disk_hours":     ("SILENCE_DISK_HOURS", "磁盘容量"),
+        "silence_status_hours":   ("SILENCE_STATUS_HOURS", "实例状态"),
+        "silence_freetier_hours": ("SILENCE_FREETIER_HOURS", "免费套餐"),
+    }
+    for field, (attr, label) in _silence_fields.items():
+        if field in data:
+            try:
+                val = max(0.0, round(float(data[field]), 2))
+            except (TypeError, ValueError):
+                val = 0.0
+            _set(attr, attr, val,
+                 f"{label}静默：{val:g} 小时" if val > 0 else f"{label}静默：关闭")
+
+    # ---- 全局临时静默 ----
+    # 前端传 mute_minutes 表示静默多少分钟，0 表示立即解除。
+    if "mute_minutes" in data:
+        import time as _time
+
+        try:
+            minutes = max(0, int(data["mute_minutes"]))
+        except (TypeError, ValueError):
+            minutes = 0
+        until = _time.time() + minutes * 60 if minutes > 0 else 0
+        _set("MUTE_UNTIL_TS", "MUTE_UNTIL_TS", until,
+             f"全局静默：{minutes} 分钟" if minutes > 0 else "全局静默：已解除")
 
     # ---- 通知开关 ----
     if "notify_instance_status" in data:

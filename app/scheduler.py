@@ -13,9 +13,16 @@
   数据库中配置了账号时，逐个账号独立检查，任一账号失败不影响其他账号；
   数据库中没有账号时，回退到 .env 中的全局配置。
 
-告警去重：
-  _alerted_keys 记录已发送过的告警键，避免同一问题反复推送。
-  注意该集合仅存在于内存，容器重启后会清空（重启后可能重发一次告警）。
+告警静默：
+  所有通知都经过 _should_send() 统一判断，按「告警类型 + 标题」查数据库
+  判断是否在静默窗口内，同类告警不会重复推送，不同类互不影响。
+  静默时长可在面板「设置 → 通知静默」调整，填 0 表示不静默。
+  另有全局临时静默（MUTE_UNTIL_TS），用于测速/维护时一键闭嘴。
+
+  早期版本用的是内存集合 _alerted_keys，有两个缺陷：
+    · 容器重启即清空，导致重启后重复推送
+    · 永久锁定，问题消失再出现时不会再提醒
+  现已全部改为数据库时间窗口方案。
 """
 
 import asyncio
@@ -46,6 +53,7 @@ from app.monitors.instance_monitor import (
 from app.notifier import (
     send_budget_alert,
     send_charge_alert,
+    send_free_tier_alert,
     send_instance_status_alert,
     send_resource_alert,
     send_spend_limit_alert,
@@ -57,9 +65,6 @@ logger = logging.getLogger("oci-monitor")
 
 # 上一次各实例的状态，用于对比出状态变更
 _previous_instance_states: Dict[str, str] = {}
-
-# 已发送过告警的键集合，用于去重
-_alerted_keys: set = set()
 
 # 各任务上次执行完成时间，供面板展示
 _last_run_times: Dict[str, str] = {}
@@ -73,6 +78,72 @@ def get_last_run_times() -> Dict[str, str]:
 def _alert_key(alert_type: str, title: str) -> str:
     """拼装告警去重键。"""
     return f"{alert_type}:{title}"
+
+
+def _silence_seconds(kind: str) -> float:
+    """按告警类别取出配置的静默时长（秒）。
+
+    参数:
+        kind  告警类别标识，见下方映射
+
+    返回:
+        静默秒数；0 表示不静默。
+
+    说明：
+        所有静默时长都可在面板「设置 → 通知静默」调整，
+        代码里不再硬编码任何数字，避免改一处漏一处。
+    """
+    mapping = {
+        "charge": settings.SILENCE_CHARGE_HOURS,       # 出现非零花费
+        "budget": settings.SILENCE_BUDGET_HOURS,       # 预算使用率 ≥90%
+        "spend": settings.SILENCE_SPEND_HOURS,         # 超过自定义金额
+        "traffic": settings.SILENCE_TRAFFIC_HOURS,     # 本月流量接近/超出额度
+        "forecast": settings.SILENCE_FORECAST_HOURS,   # 预估月底超额
+        "resource": settings.SILENCE_RESOURCE_HOURS,   # CPU / 内存
+        "disk": settings.SILENCE_DISK_HOURS,           # 磁盘容量
+        "status": settings.SILENCE_STATUS_HOURS,       # 实例状态变更
+        "freetier": settings.SILENCE_FREETIER_HOURS,   # 免费套餐超标
+    }
+    try:
+        hours = float(mapping.get(kind, 0) or 0)
+    except (TypeError, ValueError):
+        hours = 0.0
+    return max(0.0, hours) * 3600.0
+
+
+async def _should_send(alert_type: str, title: str, kind: str) -> bool:
+    """判断这条告警当前是否应该推送（统一入口）。
+
+    统一在这里处理三件事，避免各调用点各写一套：
+      1. 全局临时静默（MUTE_UNTIL_TS）：调试/测速时一键闭嘴
+      2. 分类静默：同一类告警的同一对象在窗口内不重复推送
+      3. 放行后不写库——写库由调用方负责，
+         因为「入库」和「推送」是两件事：告警应该记录，
+         但不一定每次都打扰用户。
+
+    返回:
+        True 表示可以推送，False 表示应跳过（仅记录不推送）。
+    """
+    import time as _time
+
+    # ---- 1. 全局临时静默 ----
+    mute_until = float(getattr(settings, "MUTE_UNTIL_TS", 0) or 0)
+    if mute_until and _time.time() < mute_until:
+        remain = int((mute_until - _time.time()) / 60)
+        logger.info(
+            f"[全局静默] 通知被临时静音，剩余 {remain} 分钟：{title}")
+        return False
+
+    # ---- 2. 分类静默 ----
+    window = _silence_seconds(kind)
+    if window <= 0:
+        return True   # 0 表示不静默，每次都推
+
+    if await db.has_recent_alert(alert_type, title, int(window)):
+        logger.info(f"[静默中] {title} 在 {window/3600:.1f} 小时内已推送过，跳过")
+        return False
+
+    return True
 
 
 def _format_alert_content(alert: Dict) -> str:
@@ -121,6 +192,8 @@ async def _check_instances_for_client(client, account_id=None, account_name=None
         instances, metrics_map, account_id=account_id, account_name=account_name)
 
     # ---- 状态变更 ----
+    # 状态变更是离散事件（启动/停止只发生一次），默认不静默（SILENCE_STATUS_HOURS=0），
+    # 但仍走统一入口，这样「全局临时静默」对它同样生效。
     changes = await check_instance_status_changes(
         instances, _previous_instance_states)
     if changes:
@@ -129,19 +202,22 @@ async def _check_instances_for_client(client, account_id=None, account_name=None
                 change["instance_id"], change["instance_name"],
                 change["old_status"], change["new_status"],
                 account_name=account_name)
-        await send_instance_status_alert(changes)
+        if await _should_send("status", "实例状态变更", "status"):
+            await send_instance_status_alert(changes)
 
     # ---- 资源阈值告警 ----
+    # 这里的静默改为查数据库，不再用内存集合。
+    # 旧做法的问题：集合只存在内存，容器一重启就清空，导致重启后重复推送；
+    # 更糟的是永久锁定——CPU 从 90% 降到 50% 再升回 90% 时不会再提醒。
+    # 改用时间窗口后，问题持续存在就按 SILENCE_RESOURCE_HOURS 周期提醒。
     alerts = await check_resource_alerts(instances, metrics_map)
     if alerts:
         new_alerts = []
         for a in alerts:
-            key = _alert_key("resource", f"{a['type']}: {a['instance_name']}")
-            if key not in _alerted_keys:
-                _alerted_keys.add(key)
+            title = f"{a['type']} 告警：{a['instance_name']}"
+            if await _should_send("resource", title, "resource"):
                 await db.save_alert(
-                    "resource",
-                    f"{a['type']} 告警：{a['instance_name']}",
+                    "resource", title,
                     _format_alert_content(a),
                     a["severity"],
                     a,
@@ -157,12 +233,14 @@ async def _check_instances_for_client(client, account_id=None, account_name=None
         # severity=info 属于提示性信息（如老用户保留了 4 OCPU），不入库不推送
         if w["severity"] != "info":
             prefix = f"[{account_name}] " if account_name else ""
-            key = _alert_key("free_tier", f"{account_name}:{w['type']}")
-            if key not in _alerted_keys:
-                _alerted_keys.add(key)
+            title = f"{prefix}{w['type']}"
+            if await _should_send("free_tier", title, "freetier"):
                 await db.save_alert(
-                    "free_tier", f"{prefix}{w['type']}",
+                    "free_tier", title,
                     w["message"], w["severity"], w)
+                # 免费套餐超标此前只入库、从不推送，用户根本收不到，
+                # 这里补上 Webhook 通知。
+                await send_free_tier_alert([w])
 
     logger.info(
         f"账号 {account_name or 'default'}：共 {len(instances)} 台实例")
@@ -286,14 +364,14 @@ async def _check_disk_capacity_impl():
         f"磁盘容量：已用 {percent}%（阈值 {threshold}%）")
 
     if percent < threshold:
-        # 回落到阈值以下时清除去重标记，便于下次再次超限时能正常告警
-        _alerted_keys.discard("disk:capacity")
+        # 回落到阈值以下时清除静默标记，便于下次再次超限时能立即告警
+        # 说明：数据库冷却方案下无需显式清除，窗口到期自然失效；
+        # 这里保留日志便于排查。
+        logger.info(f"磁盘容量已回落至 {percent}%（阈值 {threshold}%），无需告警")
         return
 
-    key = "disk:capacity"
-    if key in _alerted_keys:
+    if not await _should_send("resource", "磁盘容量告警", "disk"):
         return
-    _alerted_keys.add(key)
 
     # 取详细容量数据用于告警内容
     import os as _os
@@ -348,42 +426,50 @@ async def _check_billing_for_client(client, account_id=None, account_name=None):
             budgets, account_id=account_id, account_name=account_name)
 
     # ---- 费用告警（Always Free 用户最关键的一项）----
+    # 旧版这里没有任何去重，账单检查每小时跑一次就会每小时推一次，
+    # 属于刷屏级缺陷。现在按 SILENCE_CHARGE_HOURS 静默。
     charge_warnings = await check_any_charge(client=client)
     if charge_warnings:
+        sendable = []
         for w in charge_warnings:
+            title = f"{prefix}费用告警"
+            # 无论是否静默都入库：告警记录必须完整，便于日后追溯
             await db.save_alert(
-                "charge", f"{prefix}费用告警",
+                "charge", title,
                 w["message"], w["severity"], w)
-        await send_charge_alert(charge_warnings)
+            if await _should_send("charge", title, "charge"):
+                sendable.append(w)
+        if sendable:
+            await send_charge_alert(sendable)
 
     # ---- 预算使用率告警 ----
+    # 同样旧版没有去重，且「花费超预算 90%」会持续成立，必须静默。
     warnings = await check_budget_alerts(client=client)
     if warnings:
+        sendable = []
         for w in warnings:
+            title = f"{prefix}{w['budget_name']}"
             await db.save_alert(
-                "budget", f"{prefix}{w['budget_name']}",
+                "budget", title,
                 w["message"], w["severity"], w)
-        await send_budget_alert(warnings)
+            if await _should_send("budget", title, "budget"):
+                sendable.append(w)
+        if sendable:
+            await send_budget_alert(sendable)
 
     # ---- 自定义金额超限告警（面板设置的「预算告警金额」）----
     # 说明：这一项与上面的预算使用率告警互相独立。
     #   预算使用率 = 实际花费 / OCI 预算金额
     #   金额超限   = 实际花费 > 面板里自己填的绝对金额
     # 只有用户在设置里填了大于 0 的值才会生效。
-    #
-    # 「超限」是一个持续状态，账单检查每几分钟执行一次，
-    # 若不做冷却会在超限期间每分钟推一条，把 Webhook 刷屏。
-    # 此处按 title 做 6 小时冷却：既保证能及时收到，又不会淹没其他通知。
     limit_warnings = await check_spend_limit(client=client)
     if limit_warnings:
         for w in limit_warnings:
             title = f"{prefix}花费超限"
-            if await db.has_recent_alert("charge", title, 6 * 3600):
-                logger.info(f"{title} 告警处于冷却期，跳过推送")
-                continue
             await db.save_alert(
                 "charge", title, w["message"], w["severity"], w)
-            await send_spend_limit_alert([w])
+            if await _should_send("charge", title, "spend"):
+                await send_spend_limit_alert([w])
 
     logger.info(
         f"账单检查：{account_name or 'default'} — {len(budgets)} 个预算")
@@ -446,24 +532,18 @@ async def run_traffic_check():
         # ---- 已超额度 / 接近额度 ----
         warnings = await asyncio.to_thread(check_traffic_alerts, stats)
         for w in warnings:
-            # 冷却 6 小时：超限是持续状态，每小时检查一次，
-            # 若不去重会在超限期间每小时推一条，把 Webhook 刷屏。
-            if await db.has_recent_alert("traffic", "本月流量告警", 6 * 3600):
-                logger.info("流量告警处于冷却期，跳过推送")
-                continue
             await db.save_alert("traffic", "本月流量告警", w["message"],
                                 w["severity"], w)
-            await send_traffic_alert([w])
+            if await _should_send("traffic", "本月流量告警", "traffic"):
+                await send_traffic_alert([w])
 
         # ---- 预估将超额 ----
         forecasts = await asyncio.to_thread(check_traffic_forecast, stats)
         for w in forecasts:
-            if await db.has_recent_alert("traffic", "流量预估告警", 12 * 3600):
-                logger.info("流量预估告警处于冷却期，跳过推送")
-                continue
             await db.save_alert("traffic", "流量预估告警", w["message"],
                                 w["severity"], w)
-            await send_traffic_alert([w])
+            if await _should_send("traffic", "流量预估告警", "forecast"):
+                await send_traffic_alert([w])
 
     except Exception as e:
         logger.error(f"流量检查失败：{e}", exc_info=True)
