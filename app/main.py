@@ -85,10 +85,23 @@ async def lifespan(app: FastAPI):
         scheduler = setup_scheduler(app)
         scheduler.start()
         logger.info("调度器已启动")
+
+        # 启动时的首次检查：
+        #   interval 触发器不会立即执行第一次，必须等满一个间隔
+        #   （账单检查要等 3600 秒）。而容器每次重建都会重置计时器，
+        #   导致账单检查在频繁重启的环境里永远轮不到执行，
+        #   面板上长期显示「上次：尚未运行」。这里在启动时主动各跑一次。
+        #
+        # 注意顺序：先实例后账单，避免同时向 OCI 发请求造成限流。
         try:
             await run_instance_check()
         except Exception as e:
-            logger.error(f"启动时的首次检查失败：{e}")
+            logger.error(f"启动时的首次实例检查失败：{e}")
+
+        try:
+            await run_billing_check()
+        except Exception as e:
+            logger.error(f"启动时的首次账单检查失败：{e}")
     else:
         logger.warning("OCI 尚未配置，请通过 Web 面板添加账号")
 
@@ -427,9 +440,8 @@ async def dashboard(request: Request):
             row["metrics"] = json.loads(row.get("metrics_json") or "{}")
         except (ValueError, TypeError):
             row["metrics"] = {}
-        # 预先算好人类可读的字节单位，避免在模板里做复杂运算
-        row["net_in_h"] = _fmt_bytes(row["metrics"].get("network_bytes_in"))
-        row["net_out_h"] = _fmt_bytes(row["metrics"].get("network_bytes_out"))
+        # 说明：网络累计字节的换算已移除——OCI 的 NetworksBytesIn/Out 虚高约 25 倍，
+        # 且已不再采集、界面也不再显示。真实流量见下方 traffic 卡片（vnStat）。
         # 采集时间转成本地时区展示
         row["last_check_local"] = _to_local(row.get("last_check"))
         instances.append(row)

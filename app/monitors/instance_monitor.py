@@ -26,7 +26,15 @@ oci_computeagent 命名空间下实际只有以下 10 个指标，名称必须�
   DiskIopsRead           磁盘读取 IOPS
   DiskIopsWritten        磁盘写入 IOPS
 
-本模块实际只使用 CpuUtilization、MemoryUtilization 与 NetworksBytes*。
+本模块实际只用 CpuUtilization 与 MemoryUtilization 两项。
+
+为什么放弃 NetworksBytesIn/Out：
+  它会被本机的容器网络（docker0 / br-*）、Cloudflare 隧道、xray 代理等
+  多层虚拟网卡流量重复累加，实测同一时刻 OCI 报 346.16 GB，
+  而内核真实值仅 13.56 GB，虚高约 25 倍；且它是开机至今的累计计数器，
+  不按自然月归零，无法用于判断 10 TB 免费出站额度。
+  真实流量已改用本机 vnStat（见 app/monitors/traffic_monitor.py）。
+
 OCI 不提供「磁盘已用容量 / 总容量」这类指标，磁盘容量改由服务自身
 读取文件系统统计得到（见 scheduler 中的 _read_disk_percent）。
 """
@@ -142,10 +150,10 @@ async def get_instance_metrics(compartment_id: str, instance_id: str,
         {
             "cpu_utilization":    CPU 使用率(%),
             "memory_utilization": 内存使用率(%),
-            "network_bytes_in":   网络累计入站字节,
-            "network_bytes_out":  网络累计出站字节,
         }
         取不到数据的项为 None
+
+    注：网络字节已不再采集，详见下方「网络流量：已不再采集」的说明。
     """
     if client is None:
         client = oci_client
@@ -153,14 +161,13 @@ async def get_instance_metrics(compartment_id: str, instance_id: str,
     now = datetime.now(timezone.utc)
     start = now - timedelta(hours=1)
 
-    # 说明：这里只采集 CPU 与内存使用率，以及网络累计字节。
+    # 说明：这里只采集 CPU 与内存使用率。
+    # 网络字节不再采集（OCI 值虚高约 25 倍且不按月归零，真实流量改用 vnStat）。
     # 磁盘不再采集 IOPS —— 该数值对用户无实际意义，且 OCI 也不提供容量类指标。
     # 磁盘容量由服务自身读取文件系统统计得到（见 scheduler._read_disk_percent）。
     metrics: Dict[str, Any] = {
         "cpu_utilization": None,      # CPU 使用率（百分比）
         "memory_utilization": None,   # 内存使用率（百分比）
-        "network_bytes_in": None,     # 网络累计入站字节（自实例启动累计，非区间增量）
-        "network_bytes_out": None,    # 网络累计出站字节（自实例启动累计，非区间增量）
     }
 
     # 方法名兼容：新版为 summarize_metrics_data，旧版为 summarize_metric_data
@@ -211,10 +218,11 @@ async def get_instance_metrics(compartment_id: str, instance_id: str,
         return None
 
     def _last_cumulative(resp):
-        """取最后一个数据点作为累计值（适用于字节数这类累计计数器）。
+        """取最后一个数据点作为累计值。
 
-        注意：NetworksBytesIn / NetworksBytesOut 本身是自实例启动以来的累计计数器，
+        保留此函数供将来参考：适用于「累计计数器」类指标，
         不能对数据点求和（那样会得到无意义的放大值），应直接取最新值。
+        当前没有指标使用它（网络字节已不再采集）。
         """
         return _last_point(resp)
 
@@ -244,25 +252,18 @@ async def get_instance_metrics(compartment_id: str, instance_id: str,
     # 而 IOPS 数值对用户没有实际参考价值，已从面板移除。
     # 磁盘容量改由服务自身读取文件系统统计（见 scheduler._read_disk_percent）。
 
-    # ---- 网络入站字节（累计值）----
-    try:
-        val = _last_cumulative(_query(
-            f'NetworksBytesIn[5m]{{resourceId = "{instance_id}"}}.sum()'
-        ))
-        if val is not None:
-            metrics["network_bytes_in"] = val
-    except Exception as e:
-        logger.debug(f"网络入站指标查询失败：{type(e).__name__}: {str(e)[:120]}")
-
-    # ---- 网络出站字节（累计值）----
-    try:
-        val = _last_cumulative(_query(
-            f'NetworksBytesOut[5m]{{resourceId = "{instance_id}"}}.sum()'
-        ))
-        if val is not None:
-            metrics["network_bytes_out"] = val
-    except Exception as e:
-        logger.debug(f"网络出站指标查询失败：{type(e).__name__}: {str(e)[:120]}")
+    # ---- 网络流量：已不再采集 ----
+    # 原因（实测数据）：
+    #   OCI 的 NetworksBytesIn/Out 会被本机的容器网络（docker0 / br-*）、
+    #   Cloudflare 隧道、xray 代理等多层虚拟网卡流量重复累加，
+    #   实测同一时刻 OCI 报 346.16 GB，而内核真实值仅 13.56 GB，
+    #   **虚高约 25 倍**；且它是开机至今的累计计数器，不按自然月归零，
+    #   无法用于判断 10 TB 免费额度。
+    #
+    #   真实流量已改用本机 vnStat 统计（见 app/monitors/traffic_monitor.py），
+    #   误差 <3%，并与 OCI 计费口径一致（自然月、只算出站）。
+    #
+    # 移除这两项采集后，每轮实例检查少 2 次 OCI Monitoring API 调用。
 
     return metrics
 
