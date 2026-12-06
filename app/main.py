@@ -13,6 +13,7 @@ Web 服务入口
   4. 未配置则仅启动 Web 服务，等待用户在面板中添加账号
 """
 
+import json
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -115,6 +116,22 @@ def _get_current_user(request: Request) -> Optional[str]:
     return verify_session_token(token)
 
 
+def _fmt_bytes(value) -> str:
+    """把字节数格式化为人类可读字符串，取不到值返回 "-"。"""
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return "-"
+    if n < 0:
+        return "-"
+    units = ("B", "KB", "MB", "GB", "TB", "PB")
+    idx = 0
+    while n >= 1024 and idx < len(units) - 1:
+        n /= 1024.0
+        idx += 1
+    return f"{n:.1f} {units[idx]}" if idx > 0 else f"{int(n)} {units[idx]}"
+
+
 # ======================================================================
 # 认证中间件
 # ======================================================================
@@ -201,7 +218,22 @@ async def logout():
 @app.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request):
     """渲染主面板。"""
-    instances = await db.get_instances()
+    raw_instances = await db.get_instances()
+
+    # 数据库里 metrics_json 存的是 JSON 字符串，模板里无法直接取字段，
+    # 这里解析成字典挂到 metrics 上，供实例卡片直接渲染 CPU / 内存 / 磁盘 IOPS。
+    instances = []
+    for inst in raw_instances:
+        row = dict(inst)
+        try:
+            row["metrics"] = json.loads(row.get("metrics_json") or "{}")
+        except (ValueError, TypeError):
+            row["metrics"] = {}
+        # 预先算好人类可读的字节单位，避免在模板里做复杂运算
+        row["net_in_h"] = _fmt_bytes(row["metrics"].get("network_bytes_in"))
+        row["net_out_h"] = _fmt_bytes(row["metrics"].get("network_bytes_out"))
+        instances.append(row)
+
     alerts = await db.get_recent_alerts(30)
     budgets = await db.get_budgets()
     accounts = await db.get_accounts()
